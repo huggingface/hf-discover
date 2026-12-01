@@ -1,6 +1,6 @@
 [project]
 name = "hf-discover"
-version = "2.0.0"
+version = "3.0.0"
 description = "ARD registry adapter for Hugging Face Spaces"
 readme = "README.md"
 requires-python = ">=3.11"
