@@ -5,7 +5,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
-from discover.hf_spaces import AI_SKILL_MEDIA_TYPE, SpaceResultKind
+from discover.hf_spaces import AGENT_SKILLS_MD_MEDIA_TYPE, SpaceResultKind
 from discover.models import SearchResult
 from discover.server import MCP_PROTOCOL_VERSION, MCP_TOOL_NAME, create_app
 
@@ -31,14 +31,18 @@ class RecordingSkillsSearch:
     def __call__(self, query: str, *, limit: int = 10) -> list[SearchResult]:
         self.queries.append((query, limit))
         return [
-            SearchResult(
-                identifier="urn:air:github.com:huggingface:skills:image",
-                displayName="Image Skill",
-                type=AI_SKILL_MEDIA_TYPE,
-                url="https://github.com/huggingface/skills/tree/main/skills/image",
-                description="Edit images.",
-                score=97,
-                source="https://github.com/huggingface/skills",
+            SearchResult.model_validate(
+                {
+                    "@context": {"hf": "https://huggingface.co/ns#"},
+                    "@id": "urn:air:huggingface.co:skills/image:skill",
+                    "identifier": "urn:air:huggingface.co:skills/image:skill",
+                    "displayName": "Image Skill",
+                    "type": AGENT_SKILLS_MD_MEDIA_TYPE,
+                    "url": "https://raw.githubusercontent.com/huggingface/skills/main/skills/image/SKILL.md",
+                    "description": "Edit images.",
+                    "score": 97,
+                    "source": "https://github.com/huggingface/skills",
+                }
             )
         ]
 
@@ -124,7 +128,10 @@ def test_mcp_tools_call_returns_search_response_as_structured_content_and_text()
             params={
                 "name": MCP_TOOL_NAME,
                 "arguments": {
-                    "query": {"text": "edit images", "filter": {"type": [AI_SKILL_MEDIA_TYPE]}},
+                    "query": {
+                        "text": "edit images",
+                        "filter": {"type": [AGENT_SKILLS_MD_MEDIA_TYPE]},
+                    },
                     "federation": "none",
                     "pageSize": 5,
                 },
@@ -134,8 +141,11 @@ def test_mcp_tools_call_returns_search_response_as_structured_content_and_text()
 
     assert response.status_code == 200
     result = response.json()["result"]
-    assert search.queries == [("edit images", 5)]
-    assert result["structuredContent"]["results"][0]["displayName"] == "Image Skill"
+    assert search.queries == [("edit images", 250)]
+    first = result["structuredContent"]["results"][0]
+    assert first["displayName"] == "Image Skill"
+    assert first["@context"] == {"hf": "https://huggingface.co/ns#"}
+    assert first["@id"] == "urn:air:huggingface.co:skills/image:skill"
     assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
 
 

@@ -1,10 +1,28 @@
 {
   "title": "AI Catalog",
+  "subtitle": "Version 0.9 - Release Candidate for v1.0",
   "shortName": "ai-catalog",
-  "edDraftURI": "https://agent-card.github.io/ai-catalog/",
-  "abstract": "This document defines the AI Catalog, a JSON format for discovering heterogeneous AI artifacts such as MCP servers, A2A agents, Claude Code plugins, datasets, and model cards. Each catalog entry declares the artifact's type via a media type and references or inlines the native artifact metadata, enabling a single discovery mechanism across protocols and platforms. The specification defines three conformance levels — Minimal, Discoverable, and Trusted — allowing implementations to start with a simple list of entries and progressively add host identity, well-known URI discovery, and verifiable trust metadata as needed. An optional Trust Manifest extension provides identity binding, compliance attestations, provenance tracking, and cryptographic signatures without wrapping or modifying the artifact's native format. Informative appendices describe mappings to OCI distribution registries, the MCP Registry server.json format, and the Claude Code Plugins marketplace.",
+  "edDraftURI": null,
+  "latestVersion": "https://ai-catalog.io/spec/",
+  "github": {
+    "repoURL": "https://github.com/Agent-Card/ai-catalog",
+    "branch": "main"
+  },
+  "editors": [
+    {
+      "name": "Agent Card Working Group",
+      "url": "https://github.com/Agent-Card/ai-catalog"
+    }
+  ],
+  "abstract": "This document defines the AI Catalog, a JSON format for discovering heterogeneous AI artifacts such as MCP servers, A2A agents, Agent Plugins, datasets, and model cards. Each catalog entry declares the artifact's type via a type identifier, preferably a media type, and references or inlines the native artifact metadata, enabling a single discovery mechanism across protocols and platforms. The specification defines three conformance levels — Minimal, Discoverable, and Trusted — allowing implementations to start with a simple list of entries and progressively add host identity, optional well-known URI discovery, and verifiable trust metadata as needed. Optional independent Trust Manifests group contributor claims, compliance attestations, and provenance; each can carry one signature binding its contents to an artifact release, while a catalog signature authenticates the complete catalog snapshot without wrapping or modifying the artifact's native format. Informative ecosystem and distribution mappings are maintained separately in the project's developer documentation.",
   "appendixHeaders": ["Data Model", "CDDL", "Example", "Mapping", "Acknowledgment", "Appendix", "IANA"],
   "localBiblio": {
+    "xRegistry": {
+      "title": "xRegistry: A Universal Registry Specification",
+      "href": "https://github.com/xregistry/spec",
+      "status": "Draft",
+      "publisher": "CNCF"
+    },
     "RFC8785": {
       "title": "JSON Canonicalization Scheme (JCS)",
       "href": "https://www.rfc-editor.org/rfc/rfc8785",
@@ -15,6 +33,36 @@
       "title": "JSON Web Key (JWK)",
       "href": "https://www.rfc-editor.org/rfc/rfc7517",
       "status": "RFC",
+      "publisher": "IETF"
+    },
+    "RFC7518": {
+      "title": "JSON Web Algorithms (JWA)",
+      "href": "https://www.rfc-editor.org/rfc/rfc7518",
+      "status": "RFC",
+      "publisher": "IETF"
+    },
+    "RFC7797": {
+      "title": "JSON Web Signature (JWS) Unencoded Payload Option",
+      "href": "https://www.rfc-editor.org/rfc/rfc7797",
+      "status": "RFC",
+      "publisher": "IETF"
+    },
+    "DIDCORE": {
+      "title": "Decentralized Identifiers (DIDs) v1.0",
+      "href": "https://www.w3.org/TR/did-core/",
+      "status": "W3C Recommendation",
+      "publisher": "W3C"
+    },
+    "DIDWEB": {
+      "title": "did:web Method Specification (8 May 2026 snapshot)",
+      "href": "https://github.com/w3c-ccg/did-method-web/blob/ea423c114e6f2537498ee6f94e8d794c64f60c18/index.html",
+      "status": "W3C Community Group Draft Report",
+      "publisher": "W3C Credentials Community Group"
+    },
+    "RFC8725": {
+      "title": "JSON Web Token Best Current Practices",
+      "href": "https://www.rfc-editor.org/rfc/rfc8725",
+      "status": "BCP 225",
       "publisher": "IETF"
     },
     "RFC6234": {

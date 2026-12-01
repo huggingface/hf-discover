@@ -21,10 +21,18 @@ Search our Resource catalog via:
 - The Rest API: https://huggingface-hf-discover.hf.space/search
 - An MCP Tool: https://huggingface-hf-discover.hf.space/mcp
 
+## Features
+
+- **ARD v0.91 & AI Catalog v0.9 Server & Client** (`src/discover/server.py`, `src/discover/navigation.py`, `src/discover/models.py`): `POST /search`, `GET /agents` (List, §5.3.4), `/.well-known/ard.json`, `/.well-known/ai-catalog.json`, HTTP `Link` headers, HTML `<link rel="ard">`, in-page JSON-LD (`@graph`), and Appendix B `{"errorCode", "message"}` error envelopes (`src/discover/errors.py`).
+- **Signed Stateless Pagination & Deterministic Listing** (`src/discover/paging.py`, `src/discover/list_agents.py`): HMAC-signed `pageToken` pagination on `/search`, `/registries/huggingface/spaces/search`, MCP `search`, `/agents`, and `/registries/huggingface/spaces/agents`, with deterministic sorting (`score` desc, `identifier` asc), 250-entry search depth cap, bounded in-process TTL cache (bypassed for authenticated requests), Hub `Link rel="next"` cursor wrapping, and Appendix A `filter` + `orderBy` parsing.
+- **JSON-LD Term Resolution & Media-Type Equivalence** (`src/discover/filters.py`): IRI-expanded `query.@context` filtering, tolerant handling of unknown remote entry contexts, and equivalence between `application/agent-skills+md` and `text/markdown; profile="urn:air:agent-skills"`.
+- **Lenient Item-by-Item Validation & Structural Trust Checks** (`src/discover/navigation.py`, `src/discover/validate.py`): partial acceptance of manifests/search responses with skipped-item diagnostics, AI Catalog `displayName` synthesis, §4.5.1 structural publisher-authority binding warnings, and `hf-discover validate <file|url|domain>`.
+- **CLI Surface** (`src/discover/cli.py`): `search` (remote & `--local`, with `--limit`, `--page-size`, `--page-token`), `list` (`GET /agents` & `--local`), `navigate` (per-registry pagination with loop detection and `--max-pages-per-registry`), `validate`, `mcp-server-json`, `serve`, and `challenge` commands with repeatable `--filter`, `--type`, `--context`, and `--space-tag`.
+- **Challenge Torture-Test Server** (`src/discover/challenge.py`): deterministic ARD v0.91 conformance-passing root manifest, `/search`, and `/agents`, plus torture fixtures for context aliasing, trust binding, inline AI Catalogs, broken items, non-`/search` referrals, cycles, deep chains, paginated registries (`/registries/paged`, bad-token, infinite-loop, oversized-page, empty-page-with-token), HTML discovery, and Appendix B error responses.
+
 ## Client Features
 
-The Client can **search** a catalog, or **navigate** a catalog - the main difference being that
-*navigate* queries federated catalogs and combines the results.
+The Client can **search** a catalog, **navigate** a website/catalog, or **validate** an ARD manifest or domain — *navigate* resolves discovery links, follows federated registries, and combines results.
 
 By default the Client uses the Hugging Face AI catalog.
 
@@ -35,15 +43,29 @@ Search a catalog. Use `--registry-url` to specify the catalog to search.
 
 ```bash
 hf discover search "generate image" --limit 5
+hf discover search "image" --local --limit 150 --page-size 50 --json
 hf discover search "train a biomedical model" --kind skill --json
 hf discover search "transcribe some audio" --kind mcp --json
 hf discover search --registry-url https://registry.example "generate image" --kind skill --json
 ```
 
+`--page-size` controls the per-request page size (default 10, max 100) while `--limit/-n` controls the total results collected across `pageToken`s. Passing `--page-token` fetches a single page and prints the next token when present. With `--json`, single-page fetches print the raw server response verbatim; multi-page fetches print a merged `SearchResponse` JSON object.
+
+### List (`GET /agents`)
+
+Browse catalog entries deterministically via ARD §5.3.4 `GET /agents` (remote or `--local`) with Appendix A `filter` expressions and `orderBy`:
+
+```bash
+hf discover list --local --limit 40 --page-size 20
+hf discover list --registry-url https://registry.example --filter "type = 'application/mcp-server-card+json'" --order-by "updatedAt DESC" --json
+```
+
 ### Navigate
 
-Use navigate if you want automatic `.well-known/ai-catalog.json` discovery from a website, and to
-follow federated registries (control following and depth with `--follow-referrals` and `--max-depth` ).
+Use navigate if you want automatic ARD (`/.well-known/ard.json`, `Link` / `<link rel="ard">`,
+in-page JSON-LD) and AI Catalog (`/.well-known/ai-catalog.json`, `rel="ai-catalog"`) discovery from
+a website, and to follow federated registries (control following and depth with
+`--follow-referrals` and `--max-depth`).
 
 ```bash
 hf discover navigate <website> "segment hockey players in an image"
@@ -57,8 +79,8 @@ hf discover navigate https://huggingface.co "help me set up an RL environment"
 `hf-discover` exposes Hugging Face Spaces semantic search in the primary `/search` endpoint
 and as a targeted nested registry backend at `/registries/huggingface/spaces/search`.
 Search requests use the Hub's agent-oriented semantic search (`agents=true`) and return
-matching Spaces as ARD catalog entries. By default, results can include generated
-`application/ai-skill` artifacts, plus `application/mcp-server-card+json` entries for
+matching Spaces as ARD v0.91 entries. By default, results can include generated
+`application/agent-skills+md` artifacts, plus `application/mcp-server-card+json` entries for
 matching Spaces tagged `mcp-server`.
 
 Search responses strictly include only Spaces whose runtime stage is `RUNNING`, so returned
@@ -75,13 +97,11 @@ For clients that want raw Space descriptors instead of skills, request
 nested Spaces search endpoint.
 
 Requests for `application/mcp-server-card+json` add `filter=mcp-server` to the downstream
-Hub search and return MCP server card catalog entries that point at this adapter's
-generated `server.json` descriptor route. The legacy `application/mcp-server+json` filter
-is accepted as a transition alias, but new responses use the `*-card+json` media type
-from the pinned ARD spec. Fetching that descriptor performs a direct Hugging Face Space
-info lookup, verifies the Space is tagged `mcp-server`, and synthesizes an MCP
-Registry-style document whose `remotes[]` contains the Space's Gradio `streamable-http`
-MCP endpoint. When Hub runtime metadata includes a Space domain, that domain is used for
+Hub search and return MCP Server Card v1 entries that point at this adapter's
+generated `server.json` descriptor route. Fetching that descriptor performs a direct Hugging Face
+Space info lookup, verifies the Space is tagged `mcp-server`, and synthesizes an MCP Server Card
+v1 document (`$schema: https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json`)
+whose `remotes[]` contains the Space's Gradio `streamable-http` MCP endpoint. When Hub runtime metadata includes a Space domain, that domain is used for
 app and MCP URLs; otherwise the adapter falls back to the standard `.hf.space` slug
 convention.
 
@@ -95,10 +115,13 @@ current process instead.
 ### Client-side Catalog Navigation
 
 `hf-discover navigate [URL] QUERY` starts from a website and discovers ARD resources from
-the client. It fetches the site's `/.well-known/ai-catalog.json`, follows linked AI
-catalogs within a small depth limit, searches referenced AI registries, and returns a
-source-balanced set of results for inspection. You can also pass an `ai-catalog.json` URL
-directly; when URL is omitted, navigation starts from `https://huggingface.co/`.
+the client. It inspects HTTP `Link` (`rel="ard"`, then `rel="ai-catalog"`), HTML `<link>` tags,
+and embedded `<script type="application/ld+json">` ARD entries, falling back to
+`/.well-known/ard.json` and `/.well-known/ai-catalog.json`. It follows linked AI catalogs within
+a small depth limit, searches referenced AI registries (appending `/search` for manifest base URLs
+while using referral endpoint URLs verbatim per ARD v0.91 §5.3), and returns a source-balanced set
+of results for inspection. You can also pass a manifest/catalog `.json` URL directly; when URL is
+omitted, navigation starts from `https://huggingface.co/`.
 
 By default, navigation searches up to 3 registries and keeps up to 3 results from each
 discovered source before filling the final result list. This avoids assuming that scores
@@ -109,13 +132,19 @@ Navigation is intentionally not exposed by the hosted server, because arbitrary 
 fetching belongs first in a user-controlled client and would need additional SSRF controls
 before becoming a public HTTP feature.
 
+### Pagination and `GET /agents`
+
+- **Search `pageToken`** (`src/discover/paging.py`): opaque, URL-safe base64 JSON signed with HMAC-SHA256 (`DISCOVER_PAGE_TOKEN_SECRET`, or a random per-process key when unset — tokens then do not survive restarts or multi-replica deployments). Tokens bind a fingerprint of the canonical query (`endpoint`, `text`, `filter`, `@context`, `federation`, `includeNonRunning`) and never embed `HF_TOKEN` or secrets. Tampered, malformed, mismatched, or over-cap (`> 250`) tokens return `400 INVALID_ARGUMENT`. `referrals` are emitted on the first page (`offset == 0`) only. Unauthenticated searches use a small bounded TTL cache (90 s) for cheap, stable follow-up pages; authenticated requests bypass the cache.
+- **Deterministic Listing (`GET /agents` & `/registries/huggingface/spaces/agents`)** (`src/discover/list_agents.py`): backs onto Hub `/api/spaces` cursor pagination (wrapping only the opaque Hub `Link rel="next"` cursor and intra-page offset inside our signed `pageToken`, never exposing upstream URLs) and Meilisearch offset pagination when `type` filters exclusively to skill media types and Meilisearch is configured. Only globally sortable `orderBy` fields are accepted (`updatedAt` and `createdAt` with optional `ASC`/`DESC` for Hub Spaces; `identifier ASC` for Meilisearch skills; `displayName`, `updatedAt`, `createdAt`, `identifier` for in-memory challenge registries). Running-only filtering is applied page-locally (continuing up to 5 upstream pages per request if a page is sparse).
+
 ### Combined Skills and Spaces Registry
 
 The primary HTTP `POST /search` endpoint combines the Meilisearch-backed
-`huggingface/skills` index with Hugging Face Spaces search. For omitted media type or
-`application/ai-skill`, it can return both indexed `SKILL.md` artifacts and generated Space
-skills in one ranked response. Section-level Skills index hits are grouped into skill-level
-search results.
+`huggingface/skills` index with Hugging Face Spaces search. For omitted media type or standard
+Agent Skills media types (`application/agent-skills+md`, `+zip`, `+gzip`, `+json`,
+`text/markdown; profile="urn:air:agent-skills"`), it can return both indexed skill artifacts and
+generated Space skills in one ranked response. Section-level Skills index hits are grouped into
+skill-level search results.
 
 Indexed Hugging Face Skills are directory-style skills, so their search result `url` points
 at the skill directory, not the contained `SKILL.md` file. Generated Space skills are
@@ -126,25 +155,27 @@ For `application/vnd.huggingface.space+json` and `application/mcp-server-card+js
 primary search routes directly to the Spaces backend because those media types are
 Space-specific.
 
-The registry uses the ARD v0.5 search envelope: artifact type constraints are
-expressed as `query.filter.type`, response entries use the catalog `type` field, and
-Hugging Face entries use domain-anchored `urn:air:huggingface.co:...` identifiers. Catalog entry
-models enforce the v0.5 strict value-or-reference rule, domain-anchored `urn:air:<fqdn>:...`
-identifiers, and integer 0-100 relevance scores. The legacy `urn:ai:` prefix from
-earlier drafts is still accepted during the transition and emits a `DeprecationWarning`
-when encountered; new publishers MUST use `urn:air:`.
+The registry uses the ARD v0.91 search envelope: artifact type constraints are
+expressed as `query.filter.type`, response entries use the standard `type` media type field, and
+identifiers follow the unified `urn:air:<publisher>:<name>[:<kind>]` grammar (ARD v0.91 Appendix C
+/ AI Catalog v0.9 ADR-0030). Entry models enforce the strict value-or-reference rule (`url` XOR
+`data`), domain-anchored `urn:air:` identifiers, and integer 0–100 relevance scores.
 
-Structured filters use the ARD v0.5 field-path semantics for exact matching after
-retrieval: scalar filter values are treated like single-item arrays, values within one
-filter key are ORed, different filter keys are ANDed, arrays on entries match when any
-item matches, nested paths such as `metadata.sourceType` are supported, and `publisher`
-is derived from the entry identifier's publisher domain.
+Structured filters follow ARD v0.91 §5.3.1 JSON-LD term resolution: `query.@context` is layered on
+the ARD base context (`https://agenticresourcediscovery.org/context/v1`) to expand filter keys to
+IRIs and match them against entry terms expanded through `entry.@context`. Dot-paths into
+non-expanded members (`trustManifest.*`, `metadata.*`, `data.*`) traverse literal JSON paths after
+resolving the leading term, and `publisher` is derived from the `<publisher>` segment of the entry
+URN.
 
-The primary server exposes `GET /.well-known/ai-catalog.json` as an ARD discovery
-document. It advertises the primary Hugging Face Discover registry and the nested
-Spaces registry as `application/ai-registry+json` entries using v0.5 `type` fields,
-domain-anchored `urn:air:huggingface.co:...` identifiers, and registry service base URLs. Clients
-append `/search` to those base URLs for Search requests.
+The primary server exposes both `GET /.well-known/ard.json` (an ARD v0.91 `ArdManifest` with
+`@context`, `capabilities`, and `representativeQueries`) and `GET /.well-known/ai-catalog.json`
+(an AI Catalog v0.9 RC document served as `application/ai-catalog+json`), advertised via HTTP
+`Link` headers (`rel="ard"` and `rel="ai-catalog"`). Both advertise the primary Hugging Face
+Discover registry (`urn:air:huggingface.co:discover:registry`) and the nested Spaces registry
+(`urn:air:huggingface.co:spaces:registry`) as `application/ai-registry+json` entries with service
+base URLs. This release adopts current ARD v0.91 / ADR-0011 `<name>:<kind>` primary registry
+identifiers cleanly without legacy draft shims.
 
 By default, advertised registry base URLs, generated Space skill URLs, and generated MCP
 `server.json` URLs are derived from the incoming request base URL, because those URLs
@@ -163,54 +194,45 @@ can use the referral for a follow-up Spaces-only search.
 
 ### Challenge Registry Server
 
-`hf-discover challenge serve` runs a deterministic local fixture registry for client
-development. It returns mixed ARD result types, including skills, MCP servers, A2A
-agents, ai-catalog bundles, registry entries, referrals, empty registries, and nested
-registries. Use it to test clients that need to follow registry trees and fetch referenced
-artifacts without relying on Hugging Face or Meilisearch services.
+`hf-discover challenge serve` runs a deterministic local fixture & torture-test registry
+(`src/discover/challenge.py`) for client development and agent learning. Its root
+`/.well-known/ard.json` and `POST /search` pass the official ARD v0.91 conformance tool, while
+additional routes stress-test edge cases:
+
+- **Discovery variants**: `/.well-known/ard.json`, `/.well-known/ai-catalog.json`, and `/page` (HTML `<link rel="ard">`, HTTP `Link` headers, and in-page JSON-LD `@graph`).
+- **Torture manifest & registry** (`/torture/ard.json`, `/registries/torture/search`): `@context` prefix aliasing across entries/queries, array contexts, unknown remote context URIs, aligned (`spiffe://`, `did:web:`, `https://`) and deliberately misaligned `trustManifest` identities, equivalent skill media types (`application/agent-skills+md` and `text/markdown; profile="urn:air:agent-skills"`), `+zip`/`+json`/plugin/vendor media types, URN kind/case/percent-encoding variants, unicode names, long descriptions, and inline AI Catalog bundles (missing `displayName`, non-`urn:air` IDs, non-object JSON `data`, nested catalog-in-catalog).
+- **Resilience & federation fixtures**: `/registries/broken-items/search` (invalid results and referrals mixed with valid ones), `/registries/custom-endpoint/query` (complete referral URL not ending in `/search`), referral cycles (`cycle-a` <-> `cycle-b`), deep referral chains (`chain-1`..`chain-4`), and Appendix B error endpoints (`/registries/rate-limited/search` 429, `/registries/server-error/search` 500).
 
 `hf-discover challenge search` queries a running challenge registry and defaults to
-requesting referrals, making it a convenient CLI path for agents that need to practice
-ARD traversal. The generic `hf-discover search` command defaults to the hosted
-deployment and also accepts `--registry-url` and `--federation none|referrals|auto`. When
-registry-backed commands are run with `--json`, the CLI prints the registry's raw
-`SearchResponse` body so clients can inspect exact `results`, `referrals`, `type`,
-`url`, `data`, and `pageToken` fields returned by the server.
-
-The challenge registry uses the same catalog-entry model and field-path filtering helper
-as the primary server. Both registries expose `POST /explore` and return `501 Not
-Implemented`, matching the ARD v0.5 behavior for registries that do not implement the
-optional Explore facets API.
+requesting referrals. Both servers share Appendix B error handlers (`src/discover/errors.py`),
+JSON-LD filtering (`src/discover/filters.py`), and return `501 NOT_IMPLEMENTED` on `POST /explore`.
 
 ### Specification References
 
-`spec/ard.md` remains the committed local ARD orientation snapshot. When a private pinned
-upstream spec checkout is available locally at `spec/ard-spec/`, use its `spec/ard.md`,
-ADRs, schemas, and conformance CLI as the authoritative artifacts for implementation
-review. That checkout is intentionally gitignored.
+`hf-discover` targets **ARD v0.91**, **AI Catalog v0.9 (v1.0 Release Candidate)**, and
+**MCP Server Card v1** (`https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json`).
+Structural §4.5.1 publisher-authority binding (`trustManifest.identity` domain vs URN `<publisher>`)
+is checked in `validate` (error) and `navigate` (warning); cryptographic signature and attestation
+verification (§4.5.2) is out of scope.
 
-The AI Catalog draft reference can be refreshed from the upstream `Agent-Card/ai-catalog`
-repository with
-`./scripts/update-ai-catalog-spec.sh`, which copies the latest Markdown and JSON assets
-from its `specification/` folder into `spec/ai-catalog/`.
-
-The vendored `spec/ai-catalog/` snapshot tracks the upstream `Agent-Card/ai-catalog`
-`specification/` folder at the commit recorded in `spec/ai-catalog/SOURCE.md`.
+`spec/ard.md` is the vendored ARD v0.91 text (from `ards-project/ard-spec` @ `03063a3`) and
+`spec/ai-catalog/` the AI Catalog v0.9 specification (commit recorded in
+`spec/ai-catalog/SOURCE.md`, refreshed with `./scripts/update-ai-catalog-spec.sh`). Verify
+conformance with the upstream ARD conformance CLI (`conformance/bin/conformance-test`, manifest and
+registry modes), `hf-discover validate`, and the MCP Server Card v1 schema.
 
 ### Roadmap
 
-The next `hf-discover` version is expected to expand the CLI surface for arbitrary ARD
-structured filters. Today the HTTP server accepts `query.filter` and applies exact-match
-field-path filters after retrieval; the CLI exposes only the common media-type path
-through `--kind`. Planned work includes improved server-side handling/pushdown for common
-fields such as tags and Space SDK.
+Planned work: a real `POST /explore` facets implementation (type, publisher, SDK, tags) in place
+of the current 501, and pushing common filters (tags, Space SDK) down to the Hub search instead of
+filtering after retrieval.
 
 ### Release Automation
 
 Releases are built through the same quality gates as CI: locked dependency sync, Ruff
-format/lint checks, `ty` type checking, and pytest. The package supports the same minimum
-Python version as `huggingface_hub` (`>=3.10.0`). The hosted Hugging Face Space deployment
-uses Python 3.14 for runtime performance.
+format/lint checks, `ty` type checking, and pytest. The package requires Python `>=3.11`
+(the floor of FastAPI, Starlette, Typer and Uvicorn; Python 3.10 is end-of-life). CI tests the
+minimum (3.11) and latest (3.15) Python; the hosted Hugging Face Space runs Python 3.15.
 
 Run the release check with:
 
@@ -289,12 +311,13 @@ view.
 > hf-discover search "generate image" --kind skill --json
 > hf-discover search "generate image" --kind space --json
 > hf-discover search "generate image" --kind mcp --json
+> hf-discover search "security" --registry-url http://127.0.0.1:8090/registries/torture/search --context k=https://openknowledge.example/ns# --filter k:taxonomy=security
+> hf-discover validate https://huggingface-hf-discover.hf.space --json
 > hf-discover mcp-server-json mcp-tools/FLUX.1-Kontext-Dev
-> hf-discover search --registry-url https://registry.example "generate image" --kind skill --json
+> hf-discover search --registry-url https://registry.example "generate image" --type 'text/markdown; profile="urn:air:agent-skills"' --json
 > hf-discover navigate "generate image" --kind skill
-> hf-discover navigate https://example.com "generate image" --kind skill
 > hf-discover navigate https://example.com "generate image" --follow-referrals --json
-> hf-discover search "generate image" --kind space --local
+> hf-discover search "generate image" --kind space --space-tag mcp-server --local
 > hf-discover serve --port 8080
 > hf-discover challenge serve --port 8090
 > hf-discover challenge search "find tools and registries" --federation referrals --json
@@ -317,7 +340,7 @@ available as a standalone Python console script. When installed as an extension,
 ```bash
 > curl -X POST http://localhost:8080/search \
   -H 'content-type: application/json' \
-  -d '{"query":{"text":"upload files to a dataset repo","filter":{"type":["application/ai-skill"]}},"pageSize":5}'
+  -d '{"query":{"text":"upload files to a dataset repo","filter":{"type":["application/agent-skills+md"]}},"pageSize":5}'
 ```
 
 Search the targeted nested Spaces registry:
@@ -325,7 +348,7 @@ Search the targeted nested Spaces registry:
 ```bash
 > curl -X POST http://localhost:8080/registries/huggingface/spaces/search \
   -H 'content-type: application/json' \
-  -d '{"query":{"text":"remove background from image","filter":{"type":["application/ai-skill"]}},"pageSize":5}'
+  -d '{"query":{"text":"remove background from image","filter":{"type":["application/agent-skills+md"]}},"pageSize":5}'
 ```
 
 Search the local challenge registry:

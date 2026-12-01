@@ -5,21 +5,29 @@ import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
-from urllib.error import HTTPError, URLError
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from urllib.request import Request as UrlRequest
 from urllib.request import urlopen
 
-from discover.hf_spaces import AI_SKILL_MEDIA_TYPE
-from discover.models import SearchResult
+from discover.hf_spaces import (
+    AGENT_SKILLS_GZIP_MEDIA_TYPE,
+    AGENT_SKILLS_JSON_MEDIA_TYPE,
+    AGENT_SKILLS_MD_MEDIA_TYPE,
+    AGENT_SKILLS_MEDIA_TYPES,
+    AGENT_SKILLS_ZIP_MEDIA_TYPE,
+    SPACES_URL_PREFIX,
+)
+from discover.models import CatalogEntry, SearchResult
 
-HF_SKILLS_SOURCE = "https://github.com/huggingface/skills"
+HF_SKILLS_SOURCE = f"{SPACES_URL_PREFIX}/search"
+HF_SKILLS_RAW_BASE_URL = "https://raw.githubusercontent.com/huggingface/skills/main"
 HF_SKILLS_PUBLISHER = "huggingface/skills"
 HF_SKILLS_BUCKET_URL = "https://huggingface.co/buckets/huggingface/skills"
 HF_BUCKET_URI_PREFIX = "hf://buckets/"
 DEFAULT_DISTRIBUTION_BASE_URL = f"{HF_SKILLS_BUCKET_URL}/resolve/distribution%2Flatest"
 DEFAULT_MEILI_INDEX = "hf_skills"
 SKILL_MARKDOWN_FILENAME = "SKILL.md"
+_URN_SEGMENT_SAFE = "-._~!$&'()*+,;=@"
 
 
 def _configured_meili_url(meili_url: str | None) -> str | None:
@@ -40,16 +48,16 @@ def _meili_api_key(api_key: str | None) -> str | None:
 
 def _string(hit: dict[str, Any], key: str) -> str | None:
     value = hit.get(key)
-    return value if isinstance(value, str) and value else None
+    return value if isinstance(value, str) and value.strip() else None
 
 
 def _distribution_index_path() -> str | None:
     configured = os.environ.get("DISCOVER_SKILLS_DISTRIBUTION_INDEX")
-    if configured:
+    if configured is not None and configured:
         return configured
 
     directory = os.environ.get("DISCOVER_SKILLS_DISTRIBUTION_DIR")
-    if directory:
+    if directory is not None and directory:
         return str(Path(directory) / "index.json")
 
     return None
@@ -57,7 +65,7 @@ def _distribution_index_path() -> str | None:
 
 def _distribution_base_url() -> str:
     configured = os.environ.get("DISCOVER_SKILLS_DISTRIBUTION_BASE_URL")
-    if not configured:
+    if configured is None or not configured:
         return DEFAULT_DISTRIBUTION_BASE_URL
     return _bucket_uri_to_resolve_url(configured)
 
@@ -107,9 +115,9 @@ def _distribution_entry_url(entry: dict[str, Any] | None) -> str | None:
     if entry is None:
         return None
     uri = entry.get("url")
-    if not isinstance(uri, str) or not uri:
+    if not isinstance(uri, str) or not uri.strip():
         return None
-    return _skill_uri_to_url(uri, base_url=_distribution_base_url())
+    return _skill_uri_to_url(uri.strip(), base_url=_distribution_base_url())
 
 
 def _ranking_score(hit: dict[str, Any]) -> float:
@@ -123,14 +131,6 @@ def _score_percentage(ranking_score: float) -> int:
     return round(min(100.0, max(0.0, ranking_score * 100)))
 
 
-def _skill_key(hit: dict[str, Any]) -> str:
-    return _string(hit, "skill") or _string(hit, "path") or _string(hit, "id") or "unknown"
-
-
-def _skill_identifier(skill: str) -> str:
-    return f"urn:air:github.com:huggingface:skills:{skill.replace('/', ':')}"
-
-
 def _skill_directory_path(value: str) -> str:
     stripped = value.strip().rstrip("/")
     suffix = f"/{SKILL_MARKDOWN_FILENAME}"
@@ -139,6 +139,21 @@ def _skill_directory_path(value: str) -> str:
     if stripped == SKILL_MARKDOWN_FILENAME:
         return ""
     return stripped
+
+
+def _skill_key(hit: dict[str, Any]) -> str | None:
+    path = _string(hit, "path")
+    path_key = _skill_directory_path(path) if path is not None else ""
+    key = _string(hit, "skill") or path_key or _string(hit, "skill_name")
+    if key is None or not key:
+        return None
+    segments = [segment for segment in key.strip("/").split("/") if segment]
+    return "/".join(segments) if segments else None
+
+
+def _skill_identifier(skill: str) -> str:
+    encoded = "/".join(quote(segment, safe=_URN_SEGMENT_SAFE) for segment in skill.split("/"))
+    return f"urn:air:huggingface.co:skills/{encoded}:skill"
 
 
 def _github_tree_url_for_skill_artifact(url: str) -> str:
@@ -164,26 +179,127 @@ def _source_url(hit: dict[str, Any]) -> str:
     return f"{HF_SKILLS_SOURCE}/tree/main"
 
 
-def _skill_url(hit: dict[str, Any], distribution: dict[str, dict[str, Any]]) -> str:
-    artifact_url = _distribution_entry_url(distribution.get(_skill_key(hit)))
-    return artifact_url or _source_url(hit)
+def _github_blob_to_raw_url(url: str) -> str | None:
+    parsed = urlsplit(url)
+    if parsed.netloc.lower() != "github.com":
+        return None
+    min_blob_parts = 5
+    parts = [part for part in parsed.path.split("/") if part]
+    if len(parts) >= min_blob_parts and parts[2] == "blob":
+        owner, repo, _, ref = parts[:4]
+        rel_path = "/".join(parts[4:])
+        return f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{rel_path}"
+    return None
 
 
-def _metadata_value(hit: dict[str, Any], key: str) -> Any:
+def _raw_skill_markdown_url(hit: dict[str, Any]) -> str | None:
+    raw_url = _string(hit, "raw_url")
+    if raw_url is not None:
+        return raw_url
+
+    url = _string(hit, "url")
+    if url is not None:
+        converted = _github_blob_to_raw_url(url)
+        if converted is not None:
+            return converted
+
+    path = _string(hit, "path")
+    if path is not None:
+        cleaned = path.strip().lstrip("/")
+        if cleaned:
+            if not cleaned.endswith(SKILL_MARKDOWN_FILENAME):
+                cleaned = f"{cleaned.rstrip('/')}/{SKILL_MARKDOWN_FILENAME}"
+            return f"{HF_SKILLS_RAW_BASE_URL}/{cleaned}"
+
+    return None
+
+
+def _archive_media_type(artifact_url: str) -> str | None:
+    path = urlsplit(artifact_url).path.lower()
+    if path.endswith((".tar.gz", ".tgz", ".gz")):
+        return AGENT_SKILLS_GZIP_MEDIA_TYPE
+    if path.endswith(".zip"):
+        return AGENT_SKILLS_ZIP_MEDIA_TYPE
+    return None
+
+
+def _distribution_media_type(
+    raw_type: object,
+    artifact_url: str,
+) -> str | None:
+    if raw_type is None:
+        return AGENT_SKILLS_MD_MEDIA_TYPE
+    if not isinstance(raw_type, str):
+        return None
+    if raw_type == "archive":
+        return _archive_media_type(artifact_url)
+    aliases = {
+        "skill-md": AGENT_SKILLS_MD_MEDIA_TYPE,
+        "json": AGENT_SKILLS_JSON_MEDIA_TYPE,
+        **{media_type: media_type for media_type in AGENT_SKILLS_MEDIA_TYPES},
+    }
+    return aliases.get(raw_type)
+
+
+def _resolve_artifact(
+    hit: dict[str, Any],
+    distribution_entry: dict[str, Any] | None,
+) -> tuple[str, str, dict[str, Any] | None, str] | None:
+    source_url = _source_url(hit)
+    distribution_url = _distribution_entry_url(distribution_entry)
+    if distribution_entry is not None and distribution_url is not None:
+        media_type = _distribution_media_type(distribution_entry.get("type"), distribution_url)
+        if media_type is not None:
+            return media_type, distribution_url, distribution_entry, source_url
+    raw_markdown_url = _raw_skill_markdown_url(hit)
+    if raw_markdown_url is None:
+        return None
+    return AGENT_SKILLS_MD_MEDIA_TYPE, raw_markdown_url, None, source_url
+
+
+def _scalar_metadata_value(value: Any) -> str | int | float | bool | None:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, list):
+        return " > ".join(str(item) for item in value)
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def _metadata_value(hit: dict[str, Any], key: str) -> str | int | float | bool | None:
     value = hit[key]
     if key == "path" and isinstance(value, str):
         return _skill_directory_path(value)
-    if key == "url" and isinstance(value, str):
-        return _github_tree_url_for_skill_artifact(value)
-    return value
+    return _scalar_metadata_value(value)
+
+
+def _selected_distribution_metadata(
+    selected_entry: dict[str, Any] | None,
+    resolved_url: str,
+) -> dict[str, Any]:
+    if selected_entry is None:
+        return {}
+    extra: dict[str, Any] = {"artifactUrl": resolved_url}
+    agent_skills_type = selected_entry.get("type")
+    digest = selected_entry.get("digest")
+    if isinstance(agent_skills_type, str):
+        extra["agentSkillsType"] = agent_skills_type
+    if isinstance(digest, str):
+        extra["digest"] = digest
+    return extra
 
 
 def _search_result_from_hit(
     hit: dict[str, Any],
     distribution: dict[str, dict[str, Any]] | None = None,
-) -> SearchResult:
+) -> SearchResult | None:
     skill = _skill_key(hit)
+    if skill is None:
+        return None
     distribution_entry = (distribution or {}).get(skill)
+    resolved = _resolve_artifact(hit, distribution_entry)
+    if resolved is None:
+        return None
+    media_type, resolved_url, selected_distribution, source_url = resolved
     ranking_score = _ranking_score(hit)
     description = (
         _string(hit, "marketplace_description")
@@ -194,18 +310,9 @@ def _search_result_from_hit(
         "sourceType": "huggingface-skills",
         "publisher": HF_SKILLS_PUBLISHER,
         "rankingScore": ranking_score,
-        "sourceUrl": _source_url(hit),
+        "sourceUrl": source_url,
+        **_selected_distribution_metadata(selected_distribution, resolved_url),
     }
-    artifact_url = _distribution_entry_url(distribution_entry)
-    if artifact_url is not None:
-        metadata["artifactUrl"] = artifact_url
-    if distribution_entry is not None:
-        agent_skills_type = distribution_entry.get("type")
-        digest = distribution_entry.get("digest")
-        if isinstance(agent_skills_type, str):
-            metadata["agentSkillsType"] = agent_skills_type
-        if isinstance(digest, str):
-            metadata["digest"] = digest
     for key in [
         "id",
         "repo",
@@ -227,8 +334,8 @@ def _search_result_from_hit(
     return SearchResult(
         identifier=_skill_identifier(skill),
         displayName=_string(hit, "skill_name") or skill,
-        type=AI_SKILL_MEDIA_TYPE,
-        url=_skill_url(hit, distribution or {}),
+        type=media_type,
+        url=resolved_url,
         description=description,
         tags=["huggingface", "skills"],
         metadata=metadata,
@@ -237,24 +344,50 @@ def _search_result_from_hit(
     )
 
 
-def _best_skill_hits(hits: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+MAX_MEILI_HITS = 1000
+
+
+def _best_skill_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
     best_by_skill: dict[str, dict[str, Any]] = {}
     for hit in hits:
         skill = _skill_key(hit)
+        if skill is None:
+            continue
         current = best_by_skill.get(skill)
         if current is None or _ranking_score(hit) > _ranking_score(current):
             best_by_skill[skill] = hit
-    return sorted(best_by_skill.values(), key=_ranking_score, reverse=True)[:limit]
+    return sorted(
+        best_by_skill.values(),
+        key=lambda hit: (-_ranking_score(hit), _skill_key(hit) or ""),
+    )
 
 
-def search_hf_skills(
+def _collect_skill_results(
+    hits: list[dict[str, Any]],
+    distribution: dict[str, dict[str, Any]],
+    limit: int,
+    *,
+    offset: int = 0,
+) -> list[SearchResult]:
+    results: list[SearchResult] = []
+    target = offset + limit
+    for hit in _best_skill_hits(hits):
+        result = _search_result_from_hit(hit, distribution)
+        if result is not None:
+            results.append(result)
+            if len(results) >= target:
+                break
+    return results[offset:target]
+
+
+def _query_meili_hits(
     query: str,
     *,
-    limit: int = 10,
+    hit_limit: int,
     meili_url: str | None = None,
     index: str | None = None,
     api_key: str | None = None,
-) -> list[SearchResult]:
+) -> list[dict[str, Any]]:
     configured_url = _configured_meili_url(meili_url)
     if configured_url is None:
         return []
@@ -270,7 +403,7 @@ def search_hf_skills(
 
     body = {
         "q": query,
-        "limit": limit * 3,
+        "limit": min(MAX_MEILI_HITS, max(1, hit_limit)),
         "showRankingScore": True,
         "showRankingScoreDetails": False,
     }
@@ -284,14 +417,63 @@ def search_hf_skills(
     try:
         with urlopen(request, timeout=10) as response:  # noqa: S310
             payload = json.loads(response.read())
-    except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError):
         return []
 
     hits = payload.get("hits", [])
     if not isinstance(hits, list):
         return []
-    dict_hits = [hit for hit in hits if isinstance(hit, dict)]
+    return [hit for hit in hits if isinstance(hit, dict)]
+
+
+def search_hf_skills(
+    query: str,
+    *,
+    limit: int = 10,
+    offset: int = 0,
+    meili_url: str | None = None,
+    index: str | None = None,
+    api_key: str | None = None,
+) -> list[SearchResult]:
+    dict_hits = _query_meili_hits(
+        query,
+        hit_limit=(offset + limit) * 3,
+        meili_url=meili_url,
+        index=index,
+        api_key=api_key,
+    )
+    if not dict_hits:
+        return []
     distribution = _load_distribution_index(_distribution_index_path())
-    return [
-        _search_result_from_hit(hit, distribution) for hit in _best_skill_hits(dict_hits, limit)
-    ]
+    return _collect_skill_results(dict_hits, distribution, limit, offset=offset)
+
+
+def list_hf_skills(
+    *,
+    offset: int = 0,
+    limit: int = 20,
+    meili_url: str | None = None,
+    index: str | None = None,
+    api_key: str | None = None,
+) -> tuple[list[CatalogEntry], bool]:
+    """Deterministically list indexed Hugging Face Skills from Meilisearch."""
+    dict_hits = _query_meili_hits(
+        "",
+        hit_limit=(offset + limit + 1) * 3,
+        meili_url=meili_url,
+        index=index,
+        api_key=api_key,
+    )
+    if not dict_hits:
+        return [], False
+    distribution = _load_distribution_index(_distribution_index_path())
+    all_results: list[CatalogEntry] = []
+    for hit in _best_skill_hits(dict_hits):
+        result = _search_result_from_hit(hit, distribution)
+        if result is not None:
+            data = result.model_dump(by_alias=True, exclude={"score", "source"})
+            all_results.append(CatalogEntry.model_validate(data))
+    all_results.sort(key=lambda item: item.identifier)
+    page = all_results[offset : offset + limit]
+    has_more = offset + limit < len(all_results)
+    return page, has_more

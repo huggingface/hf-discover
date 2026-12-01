@@ -11,29 +11,60 @@ from urllib.parse import quote
 from urllib.request import Request as UrlRequest
 from urllib.request import urlopen
 
-from fastapi import Body, FastAPI, Header, HTTPException, Request, Response
+from fastapi import Body, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.openapi.models import Example
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from discover.filters import apply_entry_filters
-from discover.hf_skills import search_hf_skills
+from discover.errors import ArdHttpError, install_ard_error_handlers
+from discover.filters import (
+    ARD_CONTEXT_URL,
+    UnsupportedJsonLdContextError,
+    apply_compiled_filters,
+    canonical_media_type,
+    compile_query_filters,
+    compiled_media_type_filters,
+)
+from discover.hf_skills import list_hf_skills, search_hf_skills
 from discover.hf_spaces import (
-    AI_SKILL_MEDIA_TYPE,
+    AGENT_SKILLS_MD_MEDIA_TYPE,
+    AGENT_SKILLS_MEDIA_TYPES,
     HF_SPACE_MEDIA_TYPE,
-    LEGACY_MCP_SERVER_MEDIA_TYPE,
     MCP_SERVER_MEDIA_TYPE,
     SPACES_URL_PREFIX,
+    SpaceLister,
     SpaceResultKind,
     build_space_mcp_server_json,
     build_space_skill_markdown,
     hf_space_agents_md_url,
     is_mcp_space,
+    negotiate_skill_media_type,
     search_hf_spaces,
     split_space_id,
 )
-from discover.models import CatalogEntry, SearchRequest, SearchResponse, SearchResult
+from discover.list_agents import (
+    DEFAULT_LIST_PAGE_SIZE,
+    MAX_LIST_PAGE_SIZE,
+    ListSkillsFn,
+    list_hf_agents,
+)
+from discover.models import (
+    CatalogEntry,
+    ListResponse,
+    RegistryReferral,
+    SearchRequest,
+    SearchResponse,
+    SearchResult,
+)
+from discover.paging import (
+    MAX_SEARCH_DEPTH,
+    SearchResultCache,
+    decode_search_page_token,
+    search_query_fingerprint,
+    slice_search_page,
+    sort_search_results,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -41,6 +72,11 @@ if TYPE_CHECKING:
 BEARER_PREFIX = "Bearer "
 AI_CATALOG_MEDIA_TYPE = "application/ai-catalog+json"
 AI_REGISTRY_MEDIA_TYPE = "application/ai-registry+json"
+AI_CATALOG_SPEC_VERSION = "0.9"
+DISCOVERY_LINK_HEADER = (
+    '</.well-known/ard.json>; rel="ard", '
+    '</.well-known/ai-catalog.json>; rel="ai-catalog"; type="application/ai-catalog+json"'
+)
 HF_ENDPOINT = "https://huggingface.co"
 HTTP_NOT_FOUND = 404
 PUBLIC_BASE_URL_ENV = "DISCOVER_PUBLIC_BASE_URL"
@@ -50,12 +86,15 @@ MCP_JSONRPC_ERROR_METHOD_NOT_FOUND = -32601
 MCP_JSONRPC_ERROR_INVALID_PARAMS = -32602
 SEARCH_REQUEST_EXAMPLES: dict[str, Example] = {
     "skill": Example(
-        summary="Generated AI skill results",
-        description="Return Hugging Face Spaces as generated `application/ai-skill` entries.",
+        summary="Agent Skills results",
+        description=(
+            "Return indexed Hugging Face Skills and generated Space wrappers matching "
+            "`application/agent-skills+md`."
+        ),
         value={
             "query": {
                 "text": "remove background from image",
-                "filter": {"type": ["application/ai-skill"]},
+                "filter": {"type": [AGENT_SKILLS_MD_MEDIA_TYPE]},
             },
             "pageSize": 5,
         },
@@ -69,7 +108,7 @@ SEARCH_REQUEST_EXAMPLES: dict[str, Example] = {
         value={
             "query": {
                 "text": "generate images with flux",
-                "filter": {"type": ["application/vnd.huggingface.space+json"]},
+                "filter": {"type": [HF_SPACE_MEDIA_TYPE]},
             },
             "pageSize": 5,
         },
@@ -77,15 +116,14 @@ SEARCH_REQUEST_EXAMPLES: dict[str, Example] = {
     "mcp": Example(
         summary="MCP server discovery request",
         description=(
-            "`application/mcp-server-card+json` returns MCP server card entries for Hugging "
+            "`application/mcp-server-card+json` returns MCP Server Card v1 entries for Hugging "
             "Face Spaces tagged `mcp-server`. The Hub search request is constrained with "
-            "`filter=mcp-server&agents=true`. The legacy `application/mcp-server+json` filter "
-            "is accepted as a transition alias."
+            "`filter=mcp-server&agents=true`."
         ),
         value={
             "query": {
                 "text": "image generation mcp server",
-                "filter": {"type": ["application/mcp-server-card+json"]},
+                "filter": {"type": [MCP_SERVER_MEDIA_TYPE]},
             },
             "pageSize": 5,
         },
@@ -154,70 +192,115 @@ def _base_url(request: Request) -> str:
     return str(request.base_url).rstrip("/")
 
 
-def _spaces_registry_search_url(base_url: str) -> str:
-    return f"{base_url.rstrip('/')}/registries/huggingface/spaces/search"
+@dataclass(frozen=True)
+class _RegistryDefinition:
+    identifier: str
+    display_name: str
+    path_prefix: str
+    description: str
+    tags: tuple[str, ...]
+    capabilities: tuple[str, ...]
+    representative_queries: tuple[str, ...]
+
+    def base_url(self, root_base_url: str) -> str:
+        root = root_base_url.rstrip("/")
+        return f"{root}{self.path_prefix}"
+
+    def search_url(self, root_base_url: str) -> str:
+        return f"{self.base_url(root_base_url)}/search"
+
+    def catalog_entry(
+        self,
+        root_base_url: str,
+        *,
+        include_queries: bool,
+    ) -> CatalogEntry:
+        return CatalogEntry(
+            identifier=self.identifier,
+            displayName=self.display_name,
+            type=AI_REGISTRY_MEDIA_TYPE,
+            url=self.base_url(root_base_url),
+            description=self.description,
+            tags=list(self.tags),
+            capabilities=list(self.capabilities),
+            representativeQueries=list(self.representative_queries) if include_queries else [],
+        )
+
+    def referral(self, root_base_url: str) -> RegistryReferral:
+        return RegistryReferral(
+            identifier=self.identifier,
+            displayName=self.display_name,
+            type=AI_REGISTRY_MEDIA_TYPE,
+            url=self.search_url(root_base_url),
+            description=self.description,
+            tags=list(self.tags),
+            capabilities=list(self.capabilities),
+        )
 
 
-def _spaces_registry_base_url(base_url: str) -> str:
-    return f"{base_url.rstrip('/')}/registries/huggingface/spaces"
+_DISCOVER_REGISTRY = _RegistryDefinition(
+    identifier="urn:air:huggingface.co:discover:registry",
+    display_name="Hugging Face Discover Registry",
+    path_prefix="",
+    description="Search indexed Hugging Face Skills and running Hugging Face Spaces.",
+    tags=("huggingface", "registry", "search"),
+    capabilities=("search", "skills", "spaces", "mcp"),
+    representative_queries=(
+        "find a Hugging Face Space to remove image backgrounds",
+        "search Hugging Face skills for fine-tuning models",
+        "discover MCP servers hosted on Hugging Face Spaces",
+    ),
+)
+_SPACES_REGISTRY = _RegistryDefinition(
+    identifier="urn:air:huggingface.co:spaces:registry",
+    display_name="Hugging Face Spaces Registry",
+    path_prefix="/registries/huggingface/spaces",
+    description=(
+        "Search generated skills, Space descriptors, and MCP entries from running "
+        "Hugging Face Spaces."
+    ),
+    tags=("huggingface", "spaces", "registry"),
+    capabilities=("search", "spaces", "mcp"),
+    representative_queries=(
+        "find running Hugging Face Spaces for image generation",
+        "discover Gradio MCP servers on Hugging Face Spaces",
+        "search Hugging Face Spaces with agent skills",
+    ),
+)
+_HOSTED_REGISTRIES = (_DISCOVER_REGISTRY, _SPACES_REGISTRY)
 
 
-def _spaces_registry_referral(base_url: str) -> CatalogEntry:
-    return CatalogEntry(
-        identifier="urn:air:huggingface.co:registry:spaces",
-        displayName="Hugging Face Spaces Registry",
-        type=AI_REGISTRY_MEDIA_TYPE,
-        url=_spaces_registry_search_url(base_url),
-        description=(
-            "Search generated skills, Space descriptors, and MCP entries from running "
-            "Hugging Face Spaces."
-        ),
-        tags=["huggingface", "spaces", "registry"],
-    )
-
-
-def _spaces_registry_catalog_entry(base_url: str) -> CatalogEntry:
-    return CatalogEntry(
-        identifier="urn:air:huggingface.co:registry:spaces",
-        displayName="Hugging Face Spaces Registry",
-        type=AI_REGISTRY_MEDIA_TYPE,
-        url=_spaces_registry_base_url(base_url),
-        description=(
-            "Search generated skills, Space descriptors, and MCP entries from running "
-            "Hugging Face Spaces."
-        ),
-        tags=["huggingface", "spaces", "registry"],
-    )
-
-
-def _registry_catalog_entry(base_url: str) -> CatalogEntry:
-    return CatalogEntry(
-        identifier="urn:air:huggingface.co:registry:discover",
-        displayName="Hugging Face Discover Registry",
-        type=AI_REGISTRY_MEDIA_TYPE,
-        url=base_url.rstrip("/"),
-        description="Search indexed Hugging Face Skills and running Hugging Face Spaces.",
-        tags=["huggingface", "registry", "search"],
-    )
+def _ard_manifest_payload(base_url: str) -> dict[str, object]:
+    return {
+        "entries": [
+            {
+                "@context": ARD_CONTEXT_URL,
+                **registry.catalog_entry(base_url, include_queries=True).model_dump(
+                    by_alias=True,
+                    exclude_none=True,
+                    exclude_defaults=True,
+                ),
+            }
+            for registry in _HOSTED_REGISTRIES
+        ],
+    }
 
 
 def _catalog_payload(base_url: str) -> dict[str, object]:
     return {
-        "specVersion": "1.0",
+        "specVersion": AI_CATALOG_SPEC_VERSION,
         "host": {
             "displayName": "Hugging Face Discover",
             "identifier": "huggingface.co",
             "documentationUrl": "https://github.com/huggingface/hf-discover",
         },
         "entries": [
-            _registry_catalog_entry(base_url).model_dump(
+            registry.catalog_entry(base_url, include_queries=False).model_dump(
+                by_alias=True,
                 exclude_none=True,
                 exclude_defaults=True,
-            ),
-            _spaces_registry_catalog_entry(base_url).model_dump(
-                exclude_none=True,
-                exclude_defaults=True,
-            ),
+            )
+            for registry in _HOSTED_REGISTRIES
         ],
     }
 
@@ -256,29 +339,20 @@ def _project_version() -> str:
         return "unknown"
 
 
-def _result_kind(artifact_type: str) -> SpaceResultKind | None:
-    kinds: dict[str, SpaceResultKind] = {
-        AI_SKILL_MEDIA_TYPE: "skill",
-        HF_SPACE_MEDIA_TYPE: "space",
-        MCP_SERVER_MEDIA_TYPE: "mcp",
-        LEGACY_MCP_SERVER_MEDIA_TYPE: "mcp",
-    }
-    return kinds.get(artifact_type)
+_CANONICAL_SKILL_MEDIA_TYPES = frozenset(
+    canonical_media_type(media_type) for media_type in AGENT_SKILLS_MEDIA_TYPES
+)
 
 
-def _filter_values(raw_filter: dict[str, Any], field: str) -> list[Any]:
-    if field not in raw_filter:
-        return []
-    value = raw_filter[field]
-    if isinstance(value, list):
-        return value
-    return [value]
-
-
-def _type_filters(request: SearchRequest) -> list[str]:
-    return [
-        value for value in _filter_values(request.query.filter, "type") if isinstance(value, str)
-    ]
+def _space_result_kind(artifact_type: str) -> SpaceResultKind | None:
+    normalized = canonical_media_type(artifact_type)
+    if normalized == AGENT_SKILLS_MD_MEDIA_TYPE:
+        return "skill"
+    if normalized == HF_SPACE_MEDIA_TYPE:
+        return "space"
+    if normalized == MCP_SERVER_MEDIA_TYPE:
+        return "mcp"
+    return None
 
 
 def _space_kinds_for_types(artifact_types: list[str]) -> list[SpaceResultKind]:
@@ -287,18 +361,17 @@ def _space_kinds_for_types(artifact_types: list[str]) -> list[SpaceResultKind]:
 
     kinds: list[SpaceResultKind] = []
     for artifact_type in artifact_types:
-        kind = _result_kind(artifact_type)
+        kind = _space_result_kind(artifact_type)
         if kind is not None and kind not in kinds:
             kinds.append(kind)
     return kinds
 
 
 def _includes_skill_index(artifact_types: list[str]) -> bool:
-    return not artifact_types or AI_SKILL_MEDIA_TYPE in artifact_types
-
-
-def _apply_entry_filters(results: list[SearchResult], request: SearchRequest) -> list[SearchResult]:
-    return apply_entry_filters(results, request.query.filter)
+    return not artifact_types or any(
+        canonical_media_type(artifact_type) in _CANONICAL_SKILL_MEDIA_TYPES
+        for artifact_type in artifact_types
+    )
 
 
 def _bearer_token(value: str | None) -> str | None:
@@ -335,6 +408,36 @@ def effective_hf_token(
     return request_token or configured_token
 
 
+def _with_source(results: list[SearchResult], source_url: str) -> list[SearchResult]:
+    return [result.model_copy(update={"source": source_url}) for result in results]
+
+
+def _resolve_search_offset(
+    request: SearchRequest,
+    *,
+    endpoint: str,
+    include_non_running: bool,
+    secret: bytes | None = None,
+) -> tuple[str, int]:
+    fingerprint = search_query_fingerprint(
+        endpoint=endpoint,
+        text=request.query.text,
+        query_filter=request.query.filter,
+        query_context=request.query.jsonld_context,
+        federation=request.federation,
+        include_non_running=include_non_running,
+    )
+    if request.pageToken is None:
+        return fingerprint, 0
+    offset = decode_search_page_token(
+        request.pageToken,
+        expected_fingerprint=fingerprint,
+        max_depth=MAX_SEARCH_DEPTH,
+        secret=secret,
+    )
+    return fingerprint, offset
+
+
 def search_discover(
     request: SearchRequest,
     *,
@@ -343,34 +446,62 @@ def search_discover(
     token: bool | str | None = None,
     search_skills: SearchSkills = search_hf_skills,
     search_spaces: SearchSpaces = search_hf_spaces,
+    cache: SearchResultCache | None = None,
+    secret: bytes | None = None,
 ) -> SearchResponse:
-    results: list[SearchResult] = []
-    artifact_types = _type_filters(request)
+    clauses = compile_query_filters(request.query)
+    fingerprint, offset = _resolve_search_offset(
+        request,
+        endpoint="/search",
+        include_non_running=include_non_running,
+        secret=secret,
+    )
+    artifact_types = compiled_media_type_filters(clauses)
     space_kinds = _space_kinds_for_types(artifact_types)
-    if artifact_types and not space_kinds and not _includes_skill_index(artifact_types):
+    include_skills = _includes_skill_index(artifact_types)
+    if artifact_types and not space_kinds and not include_skills:
         return SearchResponse(results=[])
 
-    if _includes_skill_index(artifact_types):
-        results.extend(search_skills(request.query.text, limit=request.pageSize))
-    for kind in space_kinds:
-        results.extend(
-            search_spaces(
-                request.query.text,
-                limit=request.pageSize,
-                include_non_running=include_non_running,
-                token=token,
-                kind=kind,
-                base_url=base_url,
+    # Never cache authenticated caller results or key on HF_TOKEN.
+    active_cache = cache if not isinstance(token, str) else None
+    cache_key = f"{fingerprint}|{base_url.rstrip('/')}"
+    ranked = active_cache.get(cache_key) if active_cache is not None else None
+
+    if ranked is None:
+        source_url = _DISCOVER_REGISTRY.search_url(base_url)
+        results: list[SearchResult] = []
+        if include_skills:
+            results.extend(search_skills(request.query.text, limit=MAX_SEARCH_DEPTH))
+        for kind in space_kinds:
+            results.extend(
+                search_spaces(
+                    request.query.text,
+                    limit=MAX_SEARCH_DEPTH,
+                    include_non_running=include_non_running,
+                    token=token,
+                    kind=kind,
+                    base_url=base_url,
+                )
             )
-        )
-    results = _apply_entry_filters(results, request)
-    results.sort(key=lambda result: result.score, reverse=True)
+        filtered = _with_source(apply_compiled_filters(results, clauses), source_url)
+        ranked = sort_search_results(filtered)[:MAX_SEARCH_DEPTH]
+        if active_cache is not None:
+            active_cache.put(cache_key, ranked)
 
-    referrals = []
-    if request.federation in {"auto", "referrals"}:
-        referrals.append(_spaces_registry_referral(base_url))
-
-    return SearchResponse(results=results[: request.pageSize], referrals=referrals)
+    page_results, next_token = slice_search_page(
+        ranked,
+        offset=offset,
+        page_size=request.pageSize,
+        fingerprint=fingerprint,
+        max_depth=MAX_SEARCH_DEPTH,
+        secret=secret,
+    )
+    referrals = (
+        [_SPACES_REGISTRY.referral(base_url)]
+        if request.federation == "referrals" and offset == 0
+        else []
+    )
+    return SearchResponse(results=page_results, referrals=referrals, pageToken=next_token)
 
 
 def search_spaces_discover(
@@ -380,34 +511,79 @@ def search_spaces_discover(
     include_non_running: bool = False,
     token: bool | str | None = None,
     search_spaces: SearchSpaces = search_hf_spaces,
+    cache: SearchResultCache | None = None,
+    secret: bytes | None = None,
 ) -> SearchResponse:
-    artifact_types = _type_filters(request)
+    clauses = compile_query_filters(request.query)
+    fingerprint, offset = _resolve_search_offset(
+        request,
+        endpoint="/registries/huggingface/spaces/search",
+        include_non_running=include_non_running,
+        secret=secret,
+    )
+    artifact_types = compiled_media_type_filters(clauses)
     space_kinds = _space_kinds_for_types(artifact_types)
     if not space_kinds:
         return SearchResponse(results=[])
 
-    results: list[SearchResult] = []
-    for kind in space_kinds:
-        results.extend(
-            search_spaces(
-                request.query.text,
-                limit=request.pageSize,
-                include_non_running=include_non_running,
-                token=token,
-                kind=kind,
-                base_url=base_url,
+    active_cache = cache if not isinstance(token, str) else None
+    cache_key = f"{fingerprint}|{base_url.rstrip('/')}"
+    ranked = active_cache.get(cache_key) if active_cache is not None else None
+
+    if ranked is None:
+        source_url = _SPACES_REGISTRY.search_url(base_url)
+        results: list[SearchResult] = []
+        for kind in space_kinds:
+            results.extend(
+                search_spaces(
+                    request.query.text,
+                    limit=MAX_SEARCH_DEPTH,
+                    include_non_running=include_non_running,
+                    token=token,
+                    kind=kind,
+                    base_url=base_url,
+                )
             )
-        )
-    results = _apply_entry_filters(results, request)
-    results.sort(key=lambda result: result.score, reverse=True)
-    return SearchResponse(results=results[: request.pageSize])
+        filtered = _with_source(apply_compiled_filters(results, clauses), source_url)
+        ranked = sort_search_results(filtered)[:MAX_SEARCH_DEPTH]
+        if active_cache is not None:
+            active_cache.put(cache_key, ranked)
+
+    page_results, next_token = slice_search_page(
+        ranked,
+        offset=offset,
+        page_size=request.pageSize,
+        fingerprint=fingerprint,
+        max_depth=MAX_SEARCH_DEPTH,
+        secret=secret,
+    )
+    return SearchResponse(results=page_results, pageToken=next_token)
+
+
+def _negotiated_skill_response(
+    *,
+    space_id: str,
+    agents_md: str,
+    accept: str | None,
+) -> Response:
+    media_type = negotiate_skill_media_type(accept)
+    if media_type is None:
+        return Response(status_code=406, headers={"Vary": "Accept"})
+    return PlainTextResponse(
+        build_space_skill_markdown(space_id=space_id, agents_md=agents_md),
+        media_type=media_type,
+        headers={"Vary": "Accept"},
+    )
 
 
 def fetch_agents_md(space_id: str) -> str:
     url = hf_space_agents_md_url(space_id)
     request = UrlRequest(url, headers={"User-Agent": "discover/0.1"})  # noqa: S310 - public HF URL
     with urlopen(request, timeout=30) as response:  # noqa: S310 - public HF URL
-        return response.read().decode("utf-8")
+        raw = response.read()
+        if not isinstance(raw, bytes):
+            raise TypeError(f"expected bytes from urlopen response, got {type(raw).__name__}")
+        return raw.decode("utf-8")
 
 
 def _string(value: object) -> str:
@@ -608,6 +784,7 @@ def _mcp_request_id(message: dict[str, Any]) -> str | int:
 def _mcp_search_result(response: SearchResponse) -> dict[str, Any]:
     structured = response.model_dump(
         mode="json",
+        by_alias=True,
         exclude_none=True,
         exclude_defaults=True,
     )
@@ -628,7 +805,8 @@ def _mcp_call_arguments(message: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _mcp_accepted_notification(message: dict[str, Any]) -> bool:
-    return message.get("method") == "notifications/initialized" and "id" not in message
+    method = message.get("method")
+    return isinstance(method, str) and method == "notifications/initialized" and "id" not in message
 
 
 def _mcp_accepted_response(message: dict[str, Any]) -> bool:
@@ -686,21 +864,30 @@ def _mcp_tool_call_response(
     token: bool | str | None,
     search_skills: SearchSkills,
     search_spaces: SearchSpaces,
+    cache: SearchResultCache,
 ) -> JSONResponse:
     search_request = _mcp_search_request(message, request_id)
     if isinstance(search_request, JSONResponse):
         return search_request
-    response = search_discover(
-        search_request,
-        base_url=_base_url(request),
-        include_non_running=include_non_running,
-        token=effective_hf_token(
-            request_token=hf_token_from_headers(request.headers),
-            configured_token=token,
-        ),
-        search_skills=search_skills,
-        search_spaces=search_spaces,
-    )
+    try:
+        response = search_discover(
+            search_request,
+            base_url=_base_url(request),
+            include_non_running=include_non_running,
+            token=effective_hf_token(
+                request_token=hf_token_from_headers(request.headers),
+                configured_token=token,
+            ),
+            search_skills=search_skills,
+            search_spaces=search_spaces,
+            cache=cache,
+        )
+    except (UnsupportedJsonLdContextError, ArdHttpError) as exc:
+        return _mcp_error(
+            request_id,
+            code=MCP_JSONRPC_ERROR_INVALID_PARAMS,
+            message=str(exc),
+        )
     return _mcp_response(request_id, _mcp_search_result(response))
 
 
@@ -712,6 +899,7 @@ def _mcp_request_response(
     token: bool | str | None,
     search_skills: SearchSkills,
     search_spaces: SearchSpaces,
+    cache: SearchResultCache,
 ) -> JSONResponse | Response:
     if _mcp_accepted_notification(message) or _mcp_accepted_response(message):
         return Response(status_code=202)
@@ -729,6 +917,7 @@ def _mcp_request_response(
             token=token,
             search_skills=search_skills,
             search_spaces=search_spaces,
+            cache=cache,
         )
     return _mcp_error(
         request_id,
@@ -744,6 +933,7 @@ def _add_mcp_route(
     token: bool | str | None,
     search_skills: SearchSkills,
     search_spaces: SearchSpaces,
+    cache: SearchResultCache,
 ) -> None:
     @app.post("/mcp", response_class=JSONResponse, response_model=None)
     async def mcp(request: Request) -> Response:
@@ -754,6 +944,7 @@ def _add_mcp_route(
             token=token,
             search_skills=search_skills,
             search_spaces=search_spaces,
+            cache=cache,
         )
 
 
@@ -763,6 +954,7 @@ def _add_spaces_search_route(
     include_non_running: bool,
     token: bool | str | None,
     search_spaces: SearchSpaces,
+    cache: SearchResultCache,
 ) -> None:
     @app.post(
         "/registries/huggingface/spaces/search",
@@ -812,16 +1004,20 @@ def _add_spaces_search_route(
         ] = None,
     ) -> SearchResponse:
         _ = x_hf_authorization, authorization, hf_token
-        return search_spaces_discover(
-            request_body,
-            base_url=_base_url(request),
-            include_non_running=include_non_running,
-            token=effective_hf_token(
-                request_token=hf_token_from_headers(request.headers),
-                configured_token=token,
-            ),
-            search_spaces=search_spaces,
-        )
+        try:
+            return search_spaces_discover(
+                request_body,
+                base_url=_base_url(request),
+                include_non_running=include_non_running,
+                token=effective_hf_token(
+                    request_token=hf_token_from_headers(request.headers),
+                    configured_token=token,
+                ),
+                search_spaces=search_spaces,
+                cache=cache,
+            )
+        except UnsupportedJsonLdContextError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _add_mcp_server_json_route(
@@ -901,16 +1097,32 @@ def _add_mcp_server_json_route(
                 status_code=HTTP_NOT_FOUND,
                 detail="Hugging Face Space is not tagged as an MCP server",
             )
-        return JSONResponse(build_space_mcp_server_json(space), media_type="application/json")
+        return JSONResponse(build_space_mcp_server_json(space), media_type=MCP_SERVER_MEDIA_TYPE)
 
 
-def _add_catalog_route(app: FastAPI) -> None:
+def _add_discovery_routes(app: FastAPI) -> None:
+    @app.get(
+        "/.well-known/ard.json",
+        response_class=JSONResponse,
+        summary="ARD v0.91 discovery manifest",
+        description=(
+            "Return an ARD v0.91 ArdManifest advertising the primary Hugging Face Discover "
+            "registry and nested Spaces registry."
+        ),
+    )
+    async def well_known_ard(request: Request) -> JSONResponse:
+        return JSONResponse(
+            _ard_manifest_payload(_base_url(request)),
+            media_type="application/json",
+            headers={"Link": DISCOVERY_LINK_HEADER},
+        )
+
     @app.get(
         "/.well-known/ai-catalog.json",
         response_class=JSONResponse,
-        summary="AI Catalog discovery document",
+        summary="AI Catalog v0.9 discovery document",
         description=(
-            "Return an ARD v0.5-compatible AI Catalog advertising the primary "
+            "Return an AI Catalog v0.9 (v1.0 RC) document advertising the primary "
             "Hugging Face Discover registry and nested Spaces registry."
         ),
     )
@@ -918,6 +1130,7 @@ def _add_catalog_route(app: FastAPI) -> None:
         return JSONResponse(
             _catalog_payload(_base_url(request)),
             media_type=AI_CATALOG_MEDIA_TYPE,
+            headers={"Link": DISCOVERY_LINK_HEADER},
         )
 
 
@@ -927,6 +1140,138 @@ def _add_explore_route(app: FastAPI) -> None:
         raise HTTPException(status_code=501, detail="Explore is not implemented")
 
 
+def _add_health_routes(app: FastAPI, *, search_skills: SearchSkills) -> None:
+    @app.get("/", response_class=JSONResponse)
+    @app.get("/health", response_class=JSONResponse)
+    async def health() -> JSONResponse:
+        return JSONResponse(
+            _health_payload(search_skills),
+            headers={"Link": DISCOVERY_LINK_HEADER},
+        )
+
+
+def _add_agents_list_routes(
+    app: FastAPI,
+    *,
+    include_non_running: bool,
+    token: bool | str | None,
+    space_lister: SpaceLister | None,
+    list_skills: ListSkillsFn,
+    skills_configured: bool,
+) -> None:
+    @app.get(
+        "/agents",
+        response_model=ListResponse,
+        response_model_exclude_none=True,
+        response_model_exclude_defaults=True,
+        summary="List catalog entries (ARD §5.3.4)",
+        description=(
+            "Deterministic, cursor-paginated listing of Hugging Face Spaces (and indexed Skills "
+            "when filtered to skill media types) with Appendix A filter expressions."
+        ),
+    )
+    async def list_agents(
+        request: Request,
+        filter_expr: Annotated[
+            str | None,
+            Query(
+                alias="filter",
+                description=(
+                    "Appendix A filter expression (displayName, type, publisherId, "
+                    "createdAfter, updatedAfter; AND across fields, comma OR within values)."
+                ),
+            ),
+        ] = None,
+        order_by: Annotated[
+            str | None,
+            Query(
+                alias="orderBy",
+                description=(
+                    "Global sorting field and direction. Hub Spaces listing supports "
+                    "'updatedAt' and 'createdAt' with optional ASC or DESC "
+                    "(e.g. 'updatedAt DESC', 'createdAt ASC')."
+                ),
+            ),
+        ] = None,
+        page_size: Annotated[
+            int,
+            Query(
+                alias="pageSize",
+                ge=1,
+                le=MAX_LIST_PAGE_SIZE,
+                description="Maximum entries to return per page (default 20, max 100).",
+            ),
+        ] = DEFAULT_LIST_PAGE_SIZE,
+        page_token: Annotated[
+            str | None,
+            Query(alias="pageToken", description="Opaque pagination token from a previous page."),
+        ] = None,
+        x_hf_authorization: Annotated[str | None, Header(alias="X-HF-Authorization")] = None,
+        authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+        hf_token: Annotated[str | None, Header(alias="HF_TOKEN")] = None,
+    ) -> ListResponse:
+        _ = x_hf_authorization, authorization, hf_token
+        return await run_in_threadpool(
+            list_hf_agents,
+            filter_expr=filter_expr,
+            order_by=order_by,
+            page_size=page_size,
+            page_token=page_token,
+            base_url=_base_url(request),
+            endpoint="/agents",
+            include_non_running=include_non_running,
+            token=effective_hf_token(
+                request_token=hf_token_from_headers(request.headers),
+                configured_token=token,
+            ),
+            lister=space_lister,
+            list_skills=list_skills,
+            allow_skills_index=True,
+            skills_configured=skills_configured,
+        )
+
+    @app.get(
+        "/registries/huggingface/spaces/agents",
+        response_model=ListResponse,
+        response_model_exclude_none=True,
+        response_model_exclude_defaults=True,
+        summary="List Hugging Face Spaces entries (ARD §5.3.4)",
+        description="Deterministic, cursor-paginated listing of Hugging Face Spaces entries.",
+    )
+    async def list_spaces_agents(
+        request: Request,
+        filter_expr: Annotated[str | None, Query(alias="filter")] = None,
+        order_by: Annotated[str | None, Query(alias="orderBy")] = None,
+        page_size: Annotated[
+            int,
+            Query(alias="pageSize", ge=1, le=MAX_LIST_PAGE_SIZE),
+        ] = DEFAULT_LIST_PAGE_SIZE,
+        page_token: Annotated[str | None, Query(alias="pageToken")] = None,
+        x_hf_authorization: Annotated[str | None, Header(alias="X-HF-Authorization")] = None,
+        authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+        hf_token: Annotated[str | None, Header(alias="HF_TOKEN")] = None,
+    ) -> ListResponse:
+        _ = x_hf_authorization, authorization, hf_token
+        return await run_in_threadpool(
+            list_hf_agents,
+            filter_expr=filter_expr,
+            order_by=order_by,
+            page_size=page_size,
+            page_token=page_token,
+            base_url=_base_url(request),
+            endpoint="/registries/huggingface/spaces/agents",
+            include_non_running=include_non_running,
+            token=effective_hf_token(
+                request_token=hf_token_from_headers(request.headers),
+                configured_token=token,
+            ),
+            lister=space_lister,
+            list_skills=list_skills,
+            allow_skills_index=False,
+            skills_configured=False,
+        )
+
+
 def create_app(
     *,
     include_non_running: bool = False,
@@ -934,14 +1279,16 @@ def create_app(
     search_skills: SearchSkills = search_hf_skills,
     search_spaces: SearchSpaces = search_hf_spaces,
     fetch_space: FetchSpaceInfo = fetch_space_info,
+    space_lister: SpaceLister | None = None,
+    list_skills: ListSkillsFn = list_hf_skills,
+    search_cache: SearchResultCache | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Hugging Face Discover")
+    install_ard_error_handlers(app)
+    cache = search_cache if search_cache is not None else SearchResultCache()
 
-    @app.get("/health")
-    async def health() -> dict[str, object]:
-        return _health_payload(search_skills)
-
-    _add_catalog_route(app)
+    _add_health_routes(app, search_skills=search_skills)
+    _add_discovery_routes(app)
 
     @app.post(
         "/search",
@@ -992,24 +1339,37 @@ def create_app(
         ] = None,
     ) -> SearchResponse:
         _ = x_hf_authorization, authorization, hf_token
-        return search_discover(
-            request_body,
-            base_url=_base_url(request),
-            include_non_running=include_non_running,
-            token=effective_hf_token(
-                request_token=hf_token_from_headers(request.headers),
-                configured_token=token,
-            ),
-            search_skills=search_skills,
-            search_spaces=search_spaces,
-        )
+        try:
+            return search_discover(
+                request_body,
+                base_url=_base_url(request),
+                include_non_running=include_non_running,
+                token=effective_hf_token(
+                    request_token=hf_token_from_headers(request.headers),
+                    configured_token=token,
+                ),
+                search_skills=search_skills,
+                search_spaces=search_spaces,
+                cache=cache,
+            )
+        except UnsupportedJsonLdContextError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    _add_agents_list_routes(
+        app,
+        include_non_running=include_non_running,
+        token=token,
+        space_lister=space_lister,
+        list_skills=list_skills,
+        skills_configured=(list_skills is not list_hf_skills or _skills_configured(search_skills)),
+    )
     _add_mcp_route(
         app,
         include_non_running=include_non_running,
         token=token,
         search_skills=search_skills,
         search_spaces=search_spaces,
+        cache=cache,
     )
     _add_explore_route(app)
     _add_spaces_search_route(
@@ -1017,6 +1377,7 @@ def create_app(
         include_non_running=include_non_running,
         token=token,
         search_spaces=search_spaces,
+        cache=cache,
     )
 
     _add_mcp_server_json_route(app, token=token, fetch_space=fetch_space)
@@ -1024,8 +1385,13 @@ def create_app(
     @app.get(
         "/skills/huggingface/{owner}/{space_name}/SKILL.md",
         response_class=PlainTextResponse,
+        response_model=None,
     )
-    async def hf_space_skill(owner: str, space_name: str) -> PlainTextResponse:
+    async def hf_space_skill(
+        owner: str,
+        space_name: str,
+        request: Request,
+    ) -> Response:
         space_id = f"{owner}/{space_name}"
         try:
             agents_md = await run_in_threadpool(fetch_agents_md, space_id)
@@ -1035,9 +1401,10 @@ def create_app(
                 detail=f"Failed to fetch Hugging Face Space agents.md: {exc}",
             ) from exc
 
-        return PlainTextResponse(
-            build_space_skill_markdown(space_id=space_id, agents_md=agents_md),
-            media_type="text/markdown; charset=utf-8",
+        return _negotiated_skill_response(
+            space_id=space_id,
+            agents_md=agents_md,
+            accept=request.headers.get("accept"),
         )
 
     @app.get(
