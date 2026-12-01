@@ -215,24 +215,24 @@ Structural §4.5.1 publisher-authority binding (`trustManifest.identity` domain 
 is checked in `validate` (error) and `navigate` (warning); cryptographic signature and attestation
 verification (§4.5.2) is out of scope.
 
-The committed `spec/ard.md` and `spec/ai-catalog/` files are prior vendored orientation snapshots;
-verify conformance against the upstream ARD v0.91 conformance CLI (`conformance-test`), the
-`ai-catalog validate` CLI, and the MCP Server Card v1 schema.
+`spec/ard.md` is the vendored ARD v0.91 text (from `ards-project/ard-spec` @ `03063a3`) and
+`spec/ai-catalog/` the AI Catalog v0.9 specification (commit recorded in
+`spec/ai-catalog/SOURCE.md`, refreshed with `./scripts/update-ai-catalog-spec.sh`). Verify
+conformance with the upstream ARD conformance CLI (`conformance/bin/conformance-test`, manifest and
+registry modes), `hf-discover validate`, and the MCP Server Card v1 schema.
 
 ### Roadmap
 
-The next `hf-discover` version is expected to expand the CLI surface for arbitrary ARD
-structured filters. Today the HTTP server accepts `query.filter` and applies exact-match
-field-path filters after retrieval; the CLI exposes only the common media-type path
-through `--kind`. Planned work includes improved server-side handling/pushdown for common
-fields such as tags and Space SDK.
+Planned work: a real `POST /explore` facets implementation (type, publisher, SDK, tags) in place
+of the current 501, and pushing common filters (tags, Space SDK) down to the Hub search instead of
+filtering after retrieval.
 
 ### Release Automation
 
 Releases are built through the same quality gates as CI: locked dependency sync, Ruff
-format/lint checks, `ty` type checking, and pytest. The package supports the same minimum
-Python version as `huggingface_hub` (`>=3.10.0`). The hosted Hugging Face Space deployment
-uses Python 3.14 for runtime performance.
+format/lint checks, `ty` type checking, and pytest. The package requires Python `>=3.11`
+(the floor of FastAPI, Starlette, Typer and Uvicorn; Python 3.10 is end-of-life). CI tests the
+minimum (3.11) and latest (3.15) Python; the hosted Hugging Face Space runs Python 3.15.
 
 Run the release check with:
 

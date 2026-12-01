@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from discover.errors import ArdHttpError
@@ -104,8 +104,8 @@ def _parse_iso_timestamp(raw: str, *, field_name: str) -> datetime:
             error_code="INVALID_ARGUMENT",
         ) from exc
     if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def _try_parse_timestamp(raw: object) -> datetime | None:
@@ -118,8 +118,8 @@ def _try_parse_timestamp(raw: object) -> datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 _FILTER_SPECIAL_CHARS = frozenset({"=", ":", ">", "'", '"', "(", ")", "<", "!"})
@@ -364,7 +364,7 @@ def _entry_created_at(entry: CatalogEntry) -> str | None:
 
 
 def _entry_updated_at(entry: CatalogEntry) -> str | None:
-    if entry.updatedAt:
+    if entry.updatedAt is not None and entry.updatedAt:
         return entry.updatedAt
     raw = entry.metadata.get("updated_at")
     if isinstance(raw, str) and raw.strip():
@@ -375,7 +375,7 @@ def _entry_updated_at(entry: CatalogEntry) -> str | None:
 def _entry_publishers(entry: CatalogEntry) -> set[str]:
     publishers: set[str] = set()
     urn_pub = extract_urn_air_publisher(entry.identifier)
-    if urn_pub:
+    if urn_pub is not None and urn_pub:
         publishers.add(urn_pub.casefold())
     for key in ("author", "publisher"):
         val = entry.metadata.get(key)

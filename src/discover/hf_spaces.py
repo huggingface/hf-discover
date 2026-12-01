@@ -85,7 +85,7 @@ def _accept_quality(accept: str, media_type: str) -> float:
 
 
 def negotiate_skill_media_type(accept: str | None) -> str | None:
-    if not accept or not accept.strip():
+    if accept is None or not accept.strip():
         return f"{AGENT_SKILLS_MD_MEDIA_TYPE}; charset=utf-8"
     skill_q = _accept_quality(accept, AGENT_SKILLS_MD_MEDIA_TYPE)
     md_q = _accept_quality(accept, "text/markdown")
@@ -232,9 +232,9 @@ def mcp_server_json_url_for_space(space_id: str, *, base_url: str = DEFAULT_BASE
 
 def _space_tags(space: SpaceSearchResultLike) -> list[str]:
     tags = ["huggingface", "space"]
-    if space.sdk:
+    if space.sdk is not None and space.sdk:
         tags.append(space.sdk)
-    if space.ai_category:
+    if space.ai_category is not None and space.ai_category:
         tags.append(space.ai_category)
     tags.extend(space.tags or [])
     return list(dict.fromkeys(tags))

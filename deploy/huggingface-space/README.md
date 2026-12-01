@@ -12,7 +12,7 @@ base_path: /docs
 
 ARD registry adapter for Hugging Face Skills and Spaces.
 
-This Docker Space runs the latest published `hf-discover` package on Python 3.14 at
+This Docker Space runs the latest published `hf-discover` package on Python 3.15 at
 container start:
 
 ```bash

@@ -463,9 +463,9 @@ def search_discover(
         return SearchResponse(results=[])
 
     # Never cache authenticated caller results or key on HF_TOKEN.
-    use_cache = cache is not None and not isinstance(token, str)
+    active_cache = cache if not isinstance(token, str) else None
     cache_key = f"{fingerprint}|{base_url.rstrip('/')}"
-    ranked = cache.get(cache_key) if (use_cache and cache is not None) else None
+    ranked = active_cache.get(cache_key) if active_cache is not None else None
 
     if ranked is None:
         source_url = _DISCOVER_REGISTRY.search_url(base_url)
@@ -485,8 +485,8 @@ def search_discover(
             )
         filtered = _with_source(apply_compiled_filters(results, clauses), source_url)
         ranked = sort_search_results(filtered)[:MAX_SEARCH_DEPTH]
-        if use_cache and cache is not None:
-            cache.put(cache_key, ranked)
+        if active_cache is not None:
+            active_cache.put(cache_key, ranked)
 
     page_results, next_token = slice_search_page(
         ranked,
@@ -526,9 +526,9 @@ def search_spaces_discover(
     if not space_kinds:
         return SearchResponse(results=[])
 
-    use_cache = cache is not None and not isinstance(token, str)
+    active_cache = cache if not isinstance(token, str) else None
     cache_key = f"{fingerprint}|{base_url.rstrip('/')}"
-    ranked = cache.get(cache_key) if (use_cache and cache is not None) else None
+    ranked = active_cache.get(cache_key) if active_cache is not None else None
 
     if ranked is None:
         source_url = _SPACES_REGISTRY.search_url(base_url)
@@ -546,8 +546,8 @@ def search_spaces_discover(
             )
         filtered = _with_source(apply_compiled_filters(results, clauses), source_url)
         ranked = sort_search_results(filtered)[:MAX_SEARCH_DEPTH]
-        if use_cache and cache is not None:
-            cache.put(cache_key, ranked)
+        if active_cache is not None:
+            active_cache.put(cache_key, ranked)
 
     page_results, next_token = slice_search_page(
         ranked,
@@ -580,7 +580,10 @@ def fetch_agents_md(space_id: str) -> str:
     url = hf_space_agents_md_url(space_id)
     request = UrlRequest(url, headers={"User-Agent": "discover/0.1"})  # noqa: S310 - public HF URL
     with urlopen(request, timeout=30) as response:  # noqa: S310 - public HF URL
-        return response.read().decode("utf-8")
+        raw = response.read()
+        if not isinstance(raw, bytes):
+            raise TypeError(f"expected bytes from urlopen response, got {type(raw).__name__}")
+        return raw.decode("utf-8")
 
 
 def _string(value: object) -> str:
@@ -802,7 +805,8 @@ def _mcp_call_arguments(message: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _mcp_accepted_notification(message: dict[str, Any]) -> bool:
-    return message.get("method") == "notifications/initialized" and "id" not in message
+    method = message.get("method")
+    return isinstance(method, str) and method == "notifications/initialized" and "id" not in message
 
 
 def _mcp_accepted_response(message: dict[str, Any]) -> bool:

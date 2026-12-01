@@ -801,7 +801,7 @@ def _print_results(
             )
         console.print(ref_table)
 
-    if response.pageToken:
+    if response.pageToken is not None and response.pageToken:
         console.print(f"Next pageToken: {response.pageToken}", markup=False)
 
     if warnings:
@@ -832,11 +832,15 @@ def _print_validation_report(report: ValidationReport) -> None:
     )
     for issue in report.errors:
         loc = f"entry[{issue.entry_index}]" if issue.entry_index is not None else "manifest"
-        ident = f" ({issue.identifier})" if issue.identifier else ""
+        ident = (
+            f" ({issue.identifier})" if issue.identifier is not None and issue.identifier else ""
+        )
         console.print(f"- [error] {loc}{ident} {issue.code}: {issue.message}", markup=False)
     for issue in report.warnings:
         loc = f"entry[{issue.entry_index}]" if issue.entry_index is not None else "manifest"
-        ident = f" ({issue.identifier})" if issue.identifier else ""
+        ident = (
+            f" ({issue.identifier})" if issue.identifier is not None and issue.identifier else ""
+        )
         console.print(f"- [warning] {loc}{ident} {issue.code}: {issue.message}", markup=False)
 
 
@@ -910,11 +914,11 @@ def _get_registry_list_page(
     headers: dict[str, str],
 ) -> tuple[RemoteListResponse, str, tuple[str, ...]]:
     params: list[tuple[str, str]] = [("pageSize", str(page_size))]
-    if filter_expr:
+    if filter_expr is not None and filter_expr:
         params.append(("filter", filter_expr))
-    if order_by:
+    if order_by is not None and order_by:
         params.append(("orderBy", order_by))
-    if page_token:
+    if page_token is not None and page_token:
         params.append(("pageToken", page_token))
     url = f"{endpoint_url}?{urlencode(params)}"
     request = UrlRequest(url, headers=headers, method="GET")  # noqa: S310 - user-supplied registry URL.
@@ -1094,7 +1098,7 @@ def _local_list_response(
 
 
 def _list_item_type_label(raw_type: str | None) -> str:
-    if not raw_type:
+    if raw_type is None or not raw_type:
         return ""
     normalized = canonical_media_type(raw_type)
     if normalized in _CANONICAL_SKILL_MEDIA_TYPES:
@@ -1107,7 +1111,7 @@ def _list_item_type_label(raw_type: str | None) -> str:
 
 
 def _list_item_endpoint(item: CatalogEntry | CatalogSearchResult) -> str:
-    if item.url:
+    if item.url is not None and item.url:
         return item.url
     if isinstance(item.data, dict):
         return str(item.data.get("appUrl") or item.data.get("hubUrl") or "")
@@ -1139,7 +1143,7 @@ def _print_list_results(
         )
     console.print(table)
 
-    if response.pageToken:
+    if response.pageToken is not None and response.pageToken:
         console.print(f"Next pageToken: {response.pageToken}", markup=False)
 
     if warnings:
@@ -1149,7 +1153,7 @@ def _print_list_results(
 
 
 @app.command("search")
-def search_alias(  # noqa: PLR0913 - Typer command surface intentionally maps CLI options.
+def search_alias(  # noqa: PLR0913, PLR0917 - Typer command surface intentionally maps CLI options.
     query: QueryArg,
     limit: LimitOpt = 10,
     page_size: PageSizeOpt = 10,
@@ -1232,7 +1236,7 @@ def search_alias(  # noqa: PLR0913 - Typer command surface intentionally maps CL
 
 
 @app.command("list")
-def list_command(  # noqa: PLR0913 - Typer command surface maps ARD GET /agents options.
+def list_command(  # noqa: PLR0913, PLR0917 - Typer command surface maps ARD GET /agents options.
     registry_url: RegistryUrlOpt = DEFAULT_REGISTRY_URL,
     local: LocalOpt = False,
     filter_expr: Annotated[
@@ -1325,7 +1329,7 @@ def list_command(  # noqa: PLR0913 - Typer command surface maps ARD GET /agents 
 
 
 @app.command("navigate")
-def navigate_command(  # noqa: PLR0913 - Typer command surface maps user-facing options.
+def navigate_command(  # noqa: PLR0913, PLR0917 - Typer command surface maps user-facing options.
     args: NavigateArgs,
     limit: LimitOpt = 10,
     kind: KindOpt = "all",
@@ -1438,7 +1442,7 @@ def validate_command(
 
 
 @challenge_app.command("search")
-def challenge_search(  # noqa: PLR0913 - mirrors search command options for challenge server.
+def challenge_search(  # noqa: PLR0913, PLR0917 - mirrors search command options for challenge server.
     query: QueryArg,
     registry_url: Annotated[
         str,

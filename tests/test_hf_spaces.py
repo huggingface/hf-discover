@@ -216,7 +216,7 @@ class Searcher:
     ) -> Iterable[SpaceSearchResultLike]:
         self.filters.append(filter)
         self.agents.append(agents)
-        return iter(cast("list[SpaceSearchResultLike]", self.spaces))
+        return iter(self.spaces)
 
 
 class RecordingSearch:

@@ -1,8 +1,38 @@
+# Status of This Document
+
+This is the official **AI Catalog v0.9 specification**, a **Release Candidate
+for v1.0**, published by the AI Catalog project for implementation and
+interoperability feedback.
+It is ready to implement and evaluate, but it is **not the final v1.0
+specification**.
+
+Implementers are encouraged to build producers and consumers against this
+document and report ambiguities, missing requirements, interoperability
+issues, and implementation experience through the project's
+[GitHub issues](https://github.com/Agent-Card/ai-catalog/issues).
+Reports should identify the specification revision or commit implemented,
+the relevant sections, and any examples needed to reproduce an issue.
+Feedback on discovery, catalog projection, version handling, and Trust
+Manifest signing and verification is particularly useful.
+
+Requirements may change in response to implementation feedback before
+final v1.0 publication, including changes that require implementations to
+be updated. Implementations of this release candidate use
+`"specVersion": "0.9"` to identify this version of the specification.
+The final v1.0 specification will use `"specVersion": "1.0"`.
+Implementers should also record the specification revision or commit
+separately to distinguish updates within the v0.9 feedback phase.
+
+Final v1.0 publication is intended to follow evaluation of implementation
+feedback and resolution of issues affecting interoperability. Publication
+of this release candidate does not itself constitute IANA registration of
+the identifiers described in [IANA Considerations](#iana-considerations).
+
 # Introduction
 
 The AI ecosystem comprises a growing number of protocols, artifact
 formats, and service types. Model Context Protocol (MCP) servers,
-Agent-to-Agent (A2A) agents, Claude Code plugins, datasets, model cards,
+Agent-to-Agent (A2A) agents, Agent Plugins, datasets, model cards,
 and other AI artifacts each define their own metadata and discovery
 mechanisms. This fragmentation forces clients and registries to
 implement bespoke logic for each artifact type, increasing complexity
@@ -10,22 +40,24 @@ and reducing interoperability.
 
 This document defines the **AI Catalog**: a typed, nestable JSON
 container for discovering heterogeneous AI artifacts. Each entry
-declares its artifact type via a media type and may reference or
-embed the native artifact metadata. A minimal catalog is simply a
+declares its artifact type via a type identifier (preferably a media type)
+and may reference or embed the native artifact metadata. A minimal catalog is simply a
 list of entries — names, types, and URLs — requiring no additional
 infrastructure.
 
 For environments that need verifiable identity, compliance evidence,
 or provenance tracking, this document also defines an optional **Trust
-Manifest** extension. A Trust Manifest accompanies an artifact as a
-peer element, carrying attestations and provenance metadata without
-wrapping or modifying the artifact's native format. Implementations
-that do not need trust metadata can ignore the Trust Manifest entirely.
+Manifest** object. An entry can carry independent Trust Manifests, each
+identifying its contributor and containing attestations and provenance without
+wrapping or modifying the artifact's native format. Each manifest can carry
+one signature over its contents and a subject identifying the artifact release.
+An optional catalog signature authenticates the catalog snapshot.
+Implementations that do not need trust metadata can ignore these features.
 
 The AI Catalog is intentionally agnostic about the artifacts it
 indexes. It does not define or constrain the schema of MCP server
 manifests, A2A agent cards, or any other artifact format. Instead, it
-relies on media types to identify what each entry is, and delegates
+relies on type identifiers to indicate what each entry is, and delegates
 the definition of artifact-specific metadata to the respective protocol
 specifications.
 
@@ -44,16 +76,18 @@ AI Catalog
   media type that contains an ordered list of catalog entries.
 
 Catalog Entry
-: A single item in an AI Catalog, identified by a media type and
+: A single item in an AI Catalog, identified by a type identifier and
   referencing or embedding an AI artifact.
 
 Trust Manifest
-: A JSON object providing verifiable identity, attestation, and
-  provenance metadata for an AI artifact.
+: A JSON object grouping one contributor's trust metadata about an AI
+  artifact. The entry stores it in the `trustManifests` array. Its
+  `contributor` identifies the party to whom the claims are attributed;
+  its optional signature authenticates that contributor's claims.
 
 Artifact
 : Any AI resource described by a catalog entry, such as an MCP server
-  manifest, an A2A agent card, a Claude Code plugin, a
+  manifest, an A2A agent card, an Agent Plugin, a
   dataset descriptor, or a nested AI Catalog.
 
 # Design Goals
@@ -62,8 +96,8 @@ Artifact
    any type of AI artifact without requiring knowledge of the
    artifact's internal schema.
 
-2. **Media Type Identification**: Each catalog entry MUST declare its
-   artifact type using a media type, enabling clients to select,
+2. **Type Identification**: Each catalog entry MUST declare its
+   artifact type using a type identifier, enabling clients to select,
    filter, and route entries without parsing artifact content.
 
 3. **Composability**: The catalog format supports nesting — a catalog
@@ -96,41 +130,60 @@ An AI Catalog document is identified by the media type:
 
 ## Top-Level Structure
 
+Producers MUST ensure that each complete AI Catalog document is valid input
+to JCS [[RFC8785]], including all nested values, whether or not the catalog is
+signed. Consumers MAY reject documents that do not satisfy this requirement.
+This requirement does not mandate validation during ingestion. Producers need
+not serialize the JSON in canonical form.
+
+Consumers MAY reject JSON objects containing duplicate member names.
+Otherwise, they MUST retain only the last occurrence of each name after JSON
+escape processing. This rule also applies when preparing data for JCS-based
+signing or verification; it does not require a separate duplicate-detection
+pass. Signature verification and subsequent processing of authenticated
+claims MUST use the same resulting JSON value.
+
 An AI Catalog document is a JSON object that MUST contain the following
 members:
 
 `specVersion`
 : A string indicating the version of this specification that the
-  catalog conforms to, in "Major.Minor" format (e.g., "1.0").
+  catalog conforms to, in "Major.Minor" format (e.g., "0.9").
   See [Version Handling](#version-handling) for compatibility rules.
 
 `entries`
 : An array of Catalog Entry objects as defined in [Catalog Entry](#catalog-entry).
   This array MAY be empty.
 
-For example, a minimal catalog listing three AI artifacts:
+For example, a minimal catalog listing four AI artifacts:
 
 ```json
 {
-  "specVersion": "1.0",
+  "specVersion": "0.9",
   "entries": [
     {
-      "identifier": "urn:example:skill:code-review",
+      "identifier": "urn:air:example.com:code-review:skill",
       "displayName": "Code Review Assistant",
-      "mediaType": "application/agentskill+zip",
+      "type": "application/agent-skills+zip",
       "url": "https://skills.example.com/code-review/skill.zip"
     },
     {
-      "identifier": "urn:example:mcp:weather",
-      "displayName": "Weather Service",
-      "mediaType": "application/mcp-server-card+json",
-      "url": "https://api.example.com/.well-known/mcp/server-card.json"
+      "identifier": "urn:air:example.com:weather:mcp",
+      "type": "application/mcp-server-card+json",
+      "url": "https://api.example.com/mcp/server-card"
     },
     {
-      "identifier": "urn:example:a2a:research",
-      "displayName": "Research Assistant",
-      "mediaType": "application/a2a-agent-card+json",
+      "identifier": "urn:air:example.com:research:a2a",
+      "type": "application/a2a-agent-card+json",
       "url": "https://agents.example.com/researchAssistant"
+    },
+    {
+      "identifier": "urn:air:example.com:productivity-plugin:plugin",
+      "displayName": "Productivity Plugin",
+      "type": "application/agent-plugins+zip",
+      "description": "Tools for common productivity workflows.",
+      "tags": ["productivity", "workflows"],
+      "url": "https://plugins.example.com/productivity.zip"
     }
   ]
 }
@@ -142,10 +195,25 @@ The following members are OPTIONAL:
 : A Host Info object as defined in [Host Info](#host-info) identifying the
   operator of this catalog.
 
-`metadata`
-: An open map of string keys to arbitrary values for custom or
-  non-standard metadata. See [Metadata Extensibility](#metadata-extensibility)
-  for key naming conventions.
+`extensions`
+: A JSON object (map) containing custom, vendor-specific, or
+  non-standard fields. See [Extensions](#extensions) for definitions and
+  official extension types.
+
+`signature`
+: A [Signature object](#signature-object) authenticating this catalog
+  snapshot, as defined in [Catalog Snapshot Coverage](#catalog-snapshot-coverage).
+  Signer authentication alone does not establish authority to represent the
+  catalog operator; see [Catalog Authorization](#catalog-authorization).
+
+`additionalSignatures`
+: Reserved for future use. Producers SHOULD omit this member. Consumers MUST
+  accept and ignore any value permitted by the catalog's JCS input
+  requirements. It is excluded from this catalog's signature payload; it
+  establishes no endorsement in this version.
+
+The AI Catalog top-level object MAY also contain members this specification
+does not define. See [Unrecognized Members](#unrecognized-members).
 
 ## Host Info
 
@@ -168,10 +236,6 @@ The following members are OPTIONAL:
 `logoUrl`
 : A string containing a URL to the host's logo.
 
-`trustManifest`
-: A Trust Manifest object as defined in [Trust Manifest](#trust-manifest) providing
-  verifiable identity and trust metadata for the host itself.
-
 For example:
 
 ```json
@@ -183,31 +247,67 @@ For example:
 }
 ```
 
+A Host Info object MAY also contain members this specification does not
+define. See [Unrecognized Members](#unrecognized-members).
+
 ## Catalog Entry
 
 A Catalog Entry object describes a single AI artifact in the catalog.
 It MUST contain the following members:
 
-`identifier`
-: A string identifying this artifact. This SHOULD be a URN
-  [[RFC8141]] or URI [[RFC3986]] (e.g., `urn:example:agent:name`).
-  See [Multi-Version Entries](#multi-version-entries) for uniqueness
-  rules when multiple versions are present.
+<dl markdown="block">
+<dt><code>identifier</code></dt>
+<dd markdown="block">
 
-`displayName`
-: A string containing a human-readable name for the artifact.
+A string uniquely identifying this artifact. This field is an open text format (e.g., any valid URI or URN is accepted). Consumers that do not recognize an identifier scheme MUST treat the value as opaque. Identifier syntax alone does not verify publisher identity or establish trust. For open or federated systems, a globally unique absolute URI is RECOMMENDED. An artifact publisher that wants an entry identifier to be preserved when the artifact appears in other catalogs SHOULD use the AI Catalog-specific `urn:air` naming structure with its own domain in the `{publisher}` segment. A catalog operator incorporating an entry for the first time with a publisher-authorized `urn:air` identifier MUST preserve that identifier exactly.
 
-`mediaType`
-: A string containing the media type that identifies the type of the
-  referenced artifact. This is the mechanism by which clients
-  determine what kind of AI artifact the entry represents. Well-known
-  values include (but are not limited to):
+**`urn:air` Identifier Format:**
+`urn:air:{publisher}:{name}[:{kind}]`
 
-  - `application/ai-catalog+json` — a nested AI Catalog
-  - `application/a2a-agent-card+json` — an A2A Agent Card
-  - `application/mcp-server-card+json` — an MCP Server Card
-  - Any other media type defined by a protocol specification (e.g.,
-    `application/agentskill+zip` for skill definitions)
+- `{publisher}`: The domain name of the organization publishing the artifact (e.g., `example.com`).
+- `{name}`: The stable logical name assigned by the publisher. Its internal structure is publisher-defined; for example, a publisher may use `engineering/code-review` or `engineering.code-review`.
+- `{kind}`: An OPTIONAL single-segment suffix describing the conceptual kind of artifact. Its value is assigned by the publisher; this specification defines no vocabulary of kinds.
+
+Colons separate the publisher, name, and optional kind; neither `{name}` nor `{kind}` contains a literal colon.
+
+*Examples:*
+
+- `urn:air:acme.com:code-review`
+- `urn:air:acme.com:engineering/code-review`
+- `urn:air:acme.com:engineering/code-review:skill`
+- `urn:air:acme.com:engineering.code-review:skill`
+
+For closed or local systems where a different identifier format is used, client implementations are responsible for parsing and processing the custom format as appropriate.
+
+See [Multi-Version Entries](#multi-version-entries) for uniqueness rules when multiple versions are present, and [Catalog Projection](#catalog-projection) for identifiers assigned while projecting an existing Catalog Entry or source-system record.
+
+</dd>
+<dt><code>type</code></dt>
+<dd markdown="block">
+
+A string containing the identifier that specifies the type of the
+referenced artifact. This field is an open text format, so any string value is accepted. However, to ensure interoperability, it is RECOMMENDED to use one of the following recognized "known types" in the ecosystem when applicable, partitioned by their respective governance boundaries:
+
+**Core Protocol Types (Governed by the AI Catalog WG):**
+
+- `application/ai-catalog+json` — a nested AI Catalog
+- `application/agent-card+json` — reserved for a generic Agent Card format
+
+**Integrated Ecosystem & Third-Party Types (Governed externally):**
+
+- `application/a2a-agent-card+json` — an A2A Agent Card
+- `application/mcp-server-card+json` — an MCP Server Card
+- `application/agent-skills+json` — Agent Skill Metadata json file
+- `application/agent-skills+md` — an Agent Skill defined in a standard Markdown file (the suffix `+md` is to be registered)
+- `application/agent-skills+zip` — an Agent Skill bundle (ZIP archive)
+- `application/agent-skills+gzip` — an Agent Skill bundle (gzipped tarball)
+- `application/agent-plugins+zip` — an Agent Plugin bundle (ZIP archive)
+- `application/agent-plugins+gzip` — an Agent Plugin bundle (gzipped tarball)
+
+These values are designed to align with official IANA media type registration standards. Standard ecosystem types use registered structured syntax suffixes (`+json`, `+zip`, `+gzip`). For any new or custom types not listed here, it is up to the specific client implementation to handle them correctly.
+
+</dd>
+</dl>
 
 A Catalog Entry MUST contain exactly one of the following members to
 provide the artifact content:
@@ -215,33 +315,99 @@ provide the artifact content:
 `url`
 : A string containing a URL where the full artifact document can be
   retrieved. The document served at this URL SHOULD be served with
-  the media type declared in the `mediaType` field.
+  the media type declared in the `type` field.
 
 `data`
 : A JSON value containing the complete artifact document inline. The
-  structure of this value is determined by the `mediaType` field and
-  is opaque to this specification.
+  structure of this value is determined by the `type` field and
+  is opaque to this specification. Like all catalog data, it is subject to
+  the JCS input requirements in [Top-Level Structure](#top-level-structure).
 
 The following members are OPTIONAL:
 
-`description`
-: A string containing a short description of the artifact.
+<dl markdown="block">
+<dt><code>displayName</code></dt>
+<dd markdown="span">
 
-`tags`
-: An array of strings serving as keywords for filtering and discovery.
+A string containing a human-readable name for the artifact.
+This field SHOULD be set only when the referenced artifact does not
+already carry its own canonical human-readable name — for example a
+raw dataset (`application/parquet`), a model blob, a skill bundle
+(`application/agent-skills+zip`), or an Agent Plugin bundle
+(`application/agent-plugins+zip`), none of which directly expose a
+self-describing name without processing the artifact. When the referenced
+artifact does carry such a name — for
+example the `name` field of an A2A Agent Card or the `title` field of
+an MCP Server Card — that artifact is the authoritative source and
+`displayName` SHOULD be omitted to avoid duplicating a value that can
+drift out of sync. When `displayName` *is* present, however, it takes
+precedence: it is the authoritative value for display, and a consumer
+SHOULD render it as given even when it differs from a name carried by
+the referenced artifact. Setting `displayName` is how a publisher
+deliberately overrides the artifact's own name. See
+[Resolving an Artifact's Display Name](#resolving-an-artifact-s-display-name)
+for the full consumer resolution order.
 
-`version`
-: A string containing the version of this artifact.
-  [Semantic Versioning](https://semver.org/) is RECOMMENDED but not
-  required. See [Multi-Version Entries](#multi-version-entries) for
-  how versions interact with `identifier`.
+</dd>
+<dt><code>description</code></dt>
+<dd markdown="span">
+
+A string containing a short description of the artifact. Like
+`displayName`, `description` is OPTIONAL and follows the same
+authoritative-source rule: when the referenced artifact carries its
+own canonical description — for example the `description` field of an
+A2A Agent Card or an MCP Server Card — that artifact is the
+authoritative source and entry `description` SHOULD be omitted to
+avoid duplicating a value that can drift out of sync. When entry
+`description` *is* present, however, it takes precedence: a consumer
+SHOULD render it as given even when it differs from a description
+carried by the referenced artifact, which is how a publisher provides
+a listing-specific blurb. See
+[Resolving an Artifact's Description](#resolving-an-artifact-s-description)
+for the full consumer resolution order.
+
+</dd>
+<dt><code>tags</code></dt>
+<dd markdown="span">
+
+An array of strings serving as keywords for filtering and discovery.
+
+</dd>
+<dt><code>version</code></dt>
+<dd markdown="block">
+
+A string containing the version of this artifact.
+[Semantic Versioning](https://semver.org/) is RECOMMENDED but not
+required. See [Multi-Version Entries](#multi-version-entries) for
+how versions interact with `identifier`.
+
+Like `displayName` and `description`, `version` can restate a value
+the referenced artifact already carries (an A2A Agent Card
+`version`, an MCP Server Card `version`), and when a single entry
+references such an artifact the entry `version` SHOULD be omitted to
+avoid drift — the consumer can read it from the artifact. An entry
+MAY include that version when it needs to be signed directly. Unlike
+`displayName` and `description`, however, `version` is not merely
+cosmetic: it is part of the entry's uniqueness key, so it is
+REQUIRED when a catalog lists multiple versions of the same
+`identifier` (see [Multi-Version Entries](#multi-version-entries)).
+A present `version` is used for catalog-level sorting and selection
+rather than as a free-form display override, so it SHOULD equal the
+version the referenced artifact reports; an entry `version` that
+contradicts the artifact's own version is a publishing error, not a
+deliberate override. See
+[Resolving an Artifact's Version](#resolving-an-artifact-s-version)
+for the full consumer resolution order.
+
+</dd>
+</dl>
 
 `updatedAt`
 : A string containing an ISO 8601 [[RFC3339]] timestamp indicating
   when this entry was last modified.
 
-`metadata`
-: An open map of string keys to arbitrary values for custom data.
+`extensions`
+: A JSON object (map) containing custom data.
 
 `publisher`
 : A Publisher object as defined in [Publisher Object](#publisher-object)
@@ -249,10 +415,111 @@ The following members are OPTIONAL:
   sole location for publisher information; it is not duplicated in
   the Trust Manifest.
 
-`trustManifest`
-: A Trust Manifest object as defined in [Trust Manifest](#trust-manifest)
-  providing verifiable identity and trust metadata for this artifact.
-  See [Trust Manifest](#trust-manifest) for details.
+`digest`
+: A string containing the artifact content digest in [Digest Format](#digest-format).
+  For `url`, hash the exact retrieved artifact bytes. For `data`, hash the
+  UTF-8 JCS-canonicalized [[RFC8785]] JSON value. A digest alone does not
+  authenticate its source; see
+  [Entry Release Coverage](#entry-release-coverage).
+
+`trustManifests`
+: An array of [Trust Manifest](#trust-manifest) objects. Each manifest groups
+  one contributor's claims about this artifact and can carry its own signature.
+  A contributor's identity is attribution, not proof of authorship.
+
+### Resolving an Artifact's Display Name
+
+Because `displayName` is OPTIONAL, a consumer rendering a catalog entry
+cannot assume it is present. To obtain a human-readable name, a consumer
+SHOULD resolve one in the following order:
+
+1. **`displayName` on the entry**, if present. A publisher-supplied
+   `displayName` always wins, even when it differs from a name carried by
+   the referenced artifact.
+2. **The referenced artifact's own canonical name**, if the consumer has
+   already fetched or cached the artifact — for example the `name` field
+   of an A2A Agent Card or the `title` field of an MCP Server Card.
+3. **A name derived from the entry's `identifier`** as a last resort.
+   For `urn:air`, use the entire `{name}` verbatim. For example,
+   `urn:air:acme.com:engineering/code-review:skill` yields
+   `engineering/code-review`, and
+   `urn:air:acme.com:engineering.code-review:skill` yields
+   `engineering.code-review`.
+   For other identifier formats, use the portion after the final `:` or
+   `/` delimiter.
+
+A consumer SHOULD NOT dereference an artifact at render time solely to
+obtain a name. A registry, directory, or other service built on top of a
+catalog SHOULD resolve the name once at ingestion — alongside any other
+derived metadata it attaches, such as relevance scores or tags — and
+cache the result, rather than fetching artifacts on the rendering path.
+
+This order also covers a referenced MCP Server Card whose `title` is
+itself absent: step 2 yields no name, so the consumer falls through to
+the `identifier` segment in step 3. A publisher MAY still set
+`displayName` on such an entry to provide a better name than the bare
+identifier segment.
+
+### Resolving an Artifact's Description
+
+Because `description` is OPTIONAL, a consumer that wants to show a
+description cannot assume the entry carries one. It SHOULD resolve one in
+the following order:
+
+1. **`description` on the entry**, if present. A publisher-supplied
+   `description` always wins, even when it differs from a description
+   carried by the referenced artifact.
+2. **The referenced artifact's own canonical description**, if the
+   consumer has already fetched or cached the artifact — for example the
+   `description` field of an A2A Agent Card or an MCP Server Card.
+3. **No description**, if neither is available. Unlike a name, a
+   description has no identifier-derived fallback; a consumer SHOULD
+   simply render the entry without one.
+
+As with name resolution, a consumer SHOULD NOT dereference an artifact at
+render time solely to obtain a description. A registry, directory, or
+other service built on top of a catalog SHOULD resolve the description
+once at ingestion and cache the result, rather than fetching artifacts on
+the rendering path.
+
+### Resolving an Artifact's Version
+
+Because `version` is OPTIONAL on a single entry — and present only when
+the entry disambiguates others that share its `identifier` (see
+[Multi-Version Entries](#multi-version-entries)) or deliberately restates
+the artifact's version — a consumer cannot assume every entry carries
+one. To obtain a version, a consumer SHOULD resolve one in the following
+order:
+
+1. **`version` on the entry**, if present. Unlike `displayName` and
+   `description`, a present `version` is not a free-form display
+   override: it is authoritative for catalog-level sorting and version
+   selection. Within a multi-version listing it is REQUIRED and, combined
+   with `identifier`, uniquely addresses the entry.
+2. **The referenced artifact's own version**, if the consumer has already
+   fetched or cached the artifact — for example the `version` field of an
+   A2A Agent Card, an MCP Server Card, or an MCP Registry `server.json`.
+   A single entry that omits `version` because the artifact already
+   carries it is resolved here.
+3. **No version**, if neither is available — the entry represents an
+   unversioned artifact. A consumer that needs to order such entries
+   SHOULD fall back to `updatedAt`, consistent with
+   [Multi-Version Entries](#multi-version-entries).
+
+When both the entry and the referenced artifact carry a `version` and
+they disagree, the entry `version` is authoritative for catalog-level
+sorting and selection; the mismatch is a publishing error (it breaks
+latest-selection) that a consumer MAY surface but SHOULD NOT resolve by
+silently preferring the artifact's value.
+
+As with name and description resolution, a consumer SHOULD NOT dereference
+an artifact at render time solely to obtain a version. A registry,
+directory, or other service built on top of a catalog SHOULD resolve the
+version once at ingestion and cache the result, rather than fetching
+artifacts on the rendering path.
+
+A Catalog Entry MAY also contain members this specification does not
+define. See [Unrecognized Members](#unrecognized-members).
 
 ## Multi-Version Entries
 
@@ -262,9 +529,9 @@ single artifact — similar to a package registry.
 
 When `version` is present, the combination of `identifier` and `version`
 MUST be unique within the catalog. When `version` is absent, `identifier`
-alone MUST be unique. The `identifier` SHOULD be stable across versions
-and catalog locations so that the same logical artifact can be
-recognized wherever it appears.
+alone MUST be unique. The `identifier` SHOULD be stable across versions.
+Only publisher-authorized `urn:air` identifiers receive a cross-catalog
+preservation requirement, as defined in [Catalog Projection](#catalog-projection).
 
 Clients that need only the latest version SHOULD sort entries
 sharing the same `identifier` by `version` (when parseable as a semantic
@@ -275,21 +542,19 @@ For example, a catalog listing two versions of the same agent:
 
 ```json
 {
-  "specVersion": "1.0",
+  "specVersion": "0.9",
   "entries": [
     {
-      "identifier": "urn:acme:agent:finance",
-      "displayName": "Acme Finance Agent",
+      "identifier": "urn:air:acme.com:finance:agent",
       "version": "2.1.0",
-      "mediaType": "application/a2a-agent-card+json",
+      "type": "application/a2a-agent-card+json",
       "url": "https://api.acme-corp.com/agents/finance/v2.1.json",
       "updatedAt": "2026-03-15T10:00:00Z"
     },
     {
-      "identifier": "urn:acme:agent:finance",
-      "displayName": "Acme Finance Agent",
+      "identifier": "urn:air:acme.com:finance:agent",
       "version": "2.0.0",
-      "mediaType": "application/a2a-agent-card+json",
+      "type": "application/a2a-agent-card+json",
       "url": "https://api.acme-corp.com/agents/finance/v2.0.json",
       "updatedAt": "2026-01-20T08:00:00Z"
     }
@@ -299,6 +564,70 @@ For example, a catalog listing two versions of the same agent:
 
 Both entries share the same `identifier` but have distinct `version`
 values, so the combination is unique.
+
+## Catalog Projection
+
+A publisher-authorized `urn:air` identifier is one assigned by the
+artifact publisher or its authorized delegate, with the artifact
+publisher's domain in the `{publisher}` segment.
+
+Catalog projection creates a Catalog Entry from either a source Catalog
+Entry in another AI Catalog or a source record in another system. When
+incorporating a projected entry for the first time, a catalog operator
+MUST select its identifier by applying these rules in order:
+
+1. If the source contains a publisher-authorized `urn:air` identifier,
+   the operator MUST preserve it exactly.
+2. Otherwise, the operator MAY preserve a non-`urn:air` source identifier
+   or replace it. Non-`urn:air` identifiers have no guaranteed portability
+   across catalogs.
+3. When assigning a new identifier, an operator that becomes the artifact
+   publisher SHOULD use `urn:air` with its own domain in the `{publisher}`
+   segment. An operator acting as an authorized delegate SHOULD use
+   `urn:air` with the delegating publisher's domain in that segment. An
+   operator that is neither the artifact publisher nor its authorized
+   delegate MUST use a non-`urn:air` identifier under its own control.
+
+Operating a catalog or aggregating an entry does not make its operator the
+artifact publisher. A catalog operator MUST NOT infer publisher
+authorization from the artifact's URL or an unsigned `publisher` field.
+
+Adopting a different primary identifier after publication requires an
+explicit migration mechanism, which this specification does not define.
+
+An identifier assigned by a catalog operator identifies the artifact, not
+a particular version or source record. It MUST remain stable across
+versions, source-coordinate changes, and retrieval-URL changes, and MUST
+NOT be reassigned to another artifact. The catalog operator and artifact
+publisher are distinct roles. The operator is the entity identified by the
+top-level `host` field when that field is present.
+
+A catalog operator MAY retain replaced source identifiers or source-system
+coordinates. If retained, they SHOULD be stored in a namespaced entry
+extension. They do not participate in catalog uniqueness or establish
+publisher identity, trust, or equivalence with another identifier.
+
+```json
+{
+  "identifier": "https://registry.example/ids/artifacts/7bf4a8c2",
+  "type": "application/a2a-agent-card+json",
+  "url": "https://registry.example/apis/registry/v3/groups/payments/artifacts/fraud-agent",
+  "publisher": {
+    "identifier": "did:web:acme.example",
+    "displayName": "Acme"
+  },
+  "extensions": {
+    "com.example.registry.coordinates": {
+      "registryUri": "https://registry.example",
+      "sourceIdentifier": "foo",
+      "namespace": "payments",
+      "name": "fraud-agent"
+    }
+  }
+}
+```
+
+The extension key is illustrative.
 
 ## Publisher Object
 
@@ -319,122 +648,174 @@ The following members are OPTIONAL:
 : A string providing a type hint for the publisher identifier (e.g.,
   "did", "dns").
 
-# Trust Manifest {#trust-manifest}
+A Publisher object MAY also contain members this specification does not
+define. See [Unrecognized Members](#unrecognized-members).
 
-The Trust Manifest is an OPTIONAL companion to catalog entries and
-host objects. It is a JSON object that provides verifiable identity,
-attestation, and provenance metadata for AI artifacts.
-Implementations that do not require trust metadata MAY ignore this
-section entirely — a conformant AI Catalog does not require Trust
-Manifests.
+# Trust Manifest
 
-The Trust Manifest does NOT wrap the artifact. It sits alongside the
-artifact as a peer element within a Catalog Entry, keeping the native
-artifact format unmodified. Publisher information is NOT duplicated
-in the Trust Manifest — the informational publisher identity is
-carried on the Catalog Entry (see [Publisher Object](#publisher-object)).
+A Trust Manifest is an OPTIONAL collection of one contributor's trust metadata
+about the artifact represented by an entry. The entry's `trustManifests`
+array contains these independent contributions. Each manifest MUST contain
+`contributor` and MAY contain the optional members below.
 
-## Identity
+## Contributor Identity
 
-A Trust Manifest MUST contain:
+`contributor` MUST be an absolute URI [[RFC3986]] identifying the contributor
+asserting this manifest's references or claims, not necessarily the issuer
+of every referenced attestation or provenance statement. Authors SHOULD use
+their existing identity URI, such as `did:web:assessor.example`. The value
+MUST be preserved exactly when forwarding a Trust Manifest. Consumers MUST
+NOT infer authentication from its spelling or mere presence.
 
-`identity`
-: A string containing a globally unique URI [[RFC3986]] that serves as
-  the primary subject identifier for this artifact. This SHOULD be a
-  DID, SPIFFE ID, or URL; these are illustrative and the set of
-  identity schemes is open.
+A signed Trust Manifest's `signature.signer` MUST exactly equal `contributor`.
+Consumers MUST compare these decoded JSON strings case-sensitively, without
+URI normalization. Verifying the signature and this equality authenticates
+the contributor attribution. Accepting the claims for an entry additionally
+requires [entry release binding](#entry-release-coverage). A signature over
+one manifest does not authenticate other manifests. Entry extensions can be
+authenticated separately through [Extension Digest Verification](#extension-digest-verification).
 
-When a Trust Manifest appears within a Catalog Entry, the `identity`
-field MUST match the entry's `identifier` field. This binding ensures trust
-claims are unambiguously associated with the catalog artifact.
-Consumers MUST reject a Trust Manifest whose `identity` does not
-match the containing entry's `identifier`.
+## Independent Contributions and Updates
 
-When a Trust Manifest appears on a Host Info object, `identity`
-SHOULD match the host's `identifier` field when present.
+Contributors can publish and update their manifests without modifying other
+contributors' manifests or invalidating their signatures. This version
+supports one signer per manifest and defines no references between manifests.
 
-When multiple entries share the same `identifier` (with different `version`
-values), each entry MAY carry its own Trust Manifest. There is no
-requirement that all versions carry identical trust metadata — trust
-properties may evolve across versions.
+An entry MAY contain multiple manifests from the same contributor, including
+manifests using different verification profiles. Array order does not imply
+trust or precedence. Consumers evaluate each manifest independently.
+
+A contributor MAY publish an updated Trust Manifest for the same release.
+Two registries may retrieve that manifest at different times and hold
+different signed versions. When choosing among updates for the same
+contributor and release, consumers SHOULD prefer the manifest with the most
+recent acceptable signature, comparing authenticated `issuedAt` instants.
+An issuance time is the signer's assertion, not an independently trusted clock.
+Equal issuance times with different content require local selection policy;
+consumers MUST NOT infer an ordering from array order. Registries SHOULD
+preserve the chosen manifest and its signature rather than merge separately
+signed contents.
+
+## Manifest Validity
+
+A Trust Manifest MUST contain at least one of: a `signature`, a `trustSchema`,
+a non-empty `attestations` array, a non-empty `provenance` array, or a non-empty
+`extensions` object. A manifest containing a `signature` MUST also contain
+`subject`. A signed manifest MAY endorse only the artifact release identified
+by that subject, without additional trust evidence. These members' presence
+does not establish verification. Empty manifests MUST be omitted.
 
 ## Optional Members
 
-The following members are OPTIONAL:
-
-`identityType`
-: A string providing a type hint for the identity URI (e.g., "did",
-  "spiffe", "dns"). This field is OPTIONAL when the type is evident
-  from the URI scheme.
-
-`trustSchema`
-: A Trust Schema object as defined in [Trust Schema](#trust-schema-object).
-
-`attestations`
-: An array of Attestation objects as defined in [Attestation](#attestation-object).
-  This is the mechanism for verifiable claims including publisher
-  identity verification (using attestation type "publisher-identity"),
-  compliance certifications, and other proofs.
-
-`provenance`
-: An array of Provenance Link objects as defined in
-  [Provenance Link](#provenance-link-object).
-
-`privacyPolicyUrl`
-: A string containing a URL to the privacy policy governing this
-  artifact.
-
-`termsOfServiceUrl`
-: A string containing a URL to the terms of service.
+`subject`
+: A [Subject object](#subject-object) identifying the artifact release and
+  representation to which these claims apply. REQUIRED when `signature` is
+  present. It lets the signed manifest travel independently of the entry.
 
 `signature`
-: A string containing a detached JWS [[RFC7515]] signature computed
-  over the Trust Manifest content. This enables integrity verification
-  of the trust metadata independent of the artifact.
+: A [Signature object](#signature-object) authenticating this manifest's
+  contents, including its subject and contributor identity.
 
-`metadata`
-: An open map of string keys to arbitrary values for extending trust
-  metadata.
+`additionalSignatures`
+: Reserved for future use. Producers SHOULD omit this member. Consumers MUST
+  accept and ignore any value permitted by the catalog's JCS input
+  requirements. It is excluded from this manifest's signature payload; it
+  establishes no endorsement in this version.
 
-For example, a Trust Manifest with identity, attestations, and
-provenance:
+`trustSchema`
+: A [Trust Schema object](#trust-schema-object) describing the framework the
+  contributor applies to its claims about this artifact. The descriptor does
+  not itself establish a trust root or override the consumer's policy.
+
+`attestations`
+: An array of [Attestation objects](#attestation-object) carrying references
+  to evidence. Their formats or applicable profiles define evidence verification.
+
+`provenance`
+: An array of [Provenance Link objects](#provenance-link-object).
+
+`extensions`
+: A JSON object containing this contributor's additional trust metadata, using
+  the namespaced keys defined in [Extensions](#extensions). Entry extensions
+  describe shared artifact metadata; manifest extensions express a particular
+  contributor's claims. Manifest extensions are covered directly by the
+  signature; selected entry extensions can be bound through
+  `subject.extensionDigests`.
+
+For example, this unsigned entry carries independent contributions:
 
 ```json
 {
-  "identity": "urn:acme:agent:finance",
-  "identityType": "did",
-  "trustSchema": {
-    "identifier": "urn:trust:acme-enterprise-v1",
-    "version": "1.0",
-    "governanceUri": "https://acme-corp.com/trust/governance.pdf",
-    "verificationMethods": ["did", "x509"]
-  },
-  "attestations": [
+  "identifier": "urn:air:acme.com:finance:agent",
+  "type": "application/a2a-agent-card+json",
+  "url": "https://acme.com/finance.json",
+  "trustManifests": [
     {
-      "type": "publisher-identity",
-      "uri": "https://trust.acme-corp.com/certs/publisher.jwt",
-      "mediaType": "application/jwt",
-      "description": "Verifies did:web:acme-corp.com as publisher"
+      "contributor": "did:web:acme.com",
+      "provenance": [{
+        "relation": "publishedFrom",
+        "sourceId": "https://github.com/acme/finance"
+      }]
     },
     {
-      "type": "SOC2-Type2",
-      "uri": "https://trust.acme-corp.com/reports/soc2.pdf",
-      "mediaType": "application/pdf",
-      "digest": "sha256:a1b2c3d4e5f67890abcdef1234567890abcdef1234567890abcdef1234567890"
+      "contributor": "did:web:assessor.example",
+      "attestations": [{
+        "type": "SOC2-Type2",
+        "uri": "https://assessor.example/reports/acme.pdf"
+      }]
     }
-  ],
-  "provenance": [
-    {
-      "relation": "publishedFrom",
-      "sourceId": "https://github.com/acme-corp/finance-agent",
-      "sourceDigest": "sha256:fedcba0987654321fedcba0987654321fedcba0987654321fedcba0987654321"
-    }
-  ],
-  "privacyPolicyUrl": "https://acme-corp.com/legal/privacy",
-  "termsOfServiceUrl": "https://acme-corp.com/legal/terms",
-  "signature": "eyJhbGciOiJFUzI1NiJ9..detached-jws-signature"
+  ]
 }
 ```
+
+## Subject Object
+
+A Subject object binds a Trust Manifest to the artifact it describes.
+It MUST contain `identifier`, `type`, and at least one of `digest` or `url`.
+It MAY contain both `digest` and `url`.
+
+`identifier`
+: A string containing the artifact's logical identifier. It MUST exactly
+  equal the containing entry's `identifier`.
+
+`type`
+: A string containing the artifact's type identifier. It MUST exactly equal
+  the containing entry's `type`.
+
+`digest`
+: The artifact content digest in [Digest Format](#digest-format).
+  `subject.digest` MUST be present exactly when `entry.digest` is present,
+  and its value MUST exactly equal `entry.digest`. For `url`, hash the exact
+  retrieved artifact bytes. For `data`, hash the UTF-8 JCS-canonicalized
+  JSON value.
+
+`url`
+: An absolute HTTPS URL identifying the artifact resource. When present,
+  it MUST exactly equal the containing entry's `url`. It is REQUIRED when
+  `digest` is absent. A URL binding identifies the resource at that location;
+  it does not bind its current representation to particular bytes.
+
+`version`
+: A string containing the artifact release version. `subject.version` MUST
+  be present exactly when `entry.version` is present, and its value MUST
+  exactly equal `entry.version`.
+
+The following member is OPTIONAL:
+
+`extensionDigests`
+: A JSON object mapping exact keys in the containing entry's `extensions`
+  object to digest strings in [Digest Format](#digest-format). Each digest
+  covers the UTF-8 JCS-canonicalized value of that entire extension. Omitting
+  this object or providing an empty object selects no entry extensions.
+  See [Extension Digest Verification](#extension-digest-verification).
+
+These fields repeat entry values to make the signed manifest self-contained.
+Accepting its claims for an entry
+requires [Entry Release Coverage](#entry-release-coverage). Digest-only
+binding permits mirrors serving identical bytes. When `subject.url` is
+present, changing the entry's URL requires updating the signed subject too.
+An inline `data` entry has no URL and therefore requires a digest to carry a
+signed Trust Manifest. These rules apply to every artifact type.
 
 ## Trust Schema Object
 
@@ -480,10 +861,6 @@ contain:
 : A string containing the location of the attestation document.
   This may be an HTTPS URL or an inline Data URI [[RFC2397]].
 
-`mediaType`
-: A string indicating the format (e.g., "application/pdf",
-  "application/jwt").
-
 The following members are OPTIONAL:
 
 `digest`
@@ -502,7 +879,6 @@ For example, a compliance attestation with integrity verification:
 {
   "type": "SOC2-Type2",
   "uri": "https://trust.acme-corp.com/reports/soc2-2026.pdf",
-  "mediaType": "application/pdf",
   "digest": "sha256:a1b2c3d4e5f67890abcdef1234567890abcdef1234567890abcdef1234567890",
   "size": 245760,
   "description": "SOC2 Type 2 audit report for Acme Finance Agent (2026)"
@@ -550,9 +926,41 @@ from a specific source commit and published through an OCI registry:
 
 ## Verification Procedures
 
-This section describes how consumers verify the trust metadata
-carried by a Trust Manifest. Verification is OPTIONAL — consumers
-that do not need trust assurance can skip this entirely.
+This section describes how consumers verify Trust Manifests, catalog
+snapshots, and the evidence referenced by Trust Manifests.
+Verification is OPTIONAL — consumers that do not need trust assurance can
+skip this entirely.
+
+[The `did:web` Signer Profile](#the-did-web-signer-profile) defines an initial
+interoperable authentication mechanism. Other signer profiles can use the
+same data model. A signer profile MUST define permitted signer identities,
+key discovery and authorization, algorithms, JWS header requirements, validity
+checks, and any authority it establishes. Consumers MUST NOT authenticate an
+identity using an unsupported profile.
+
+### Safe Fetching
+
+Verification procedures direct consumers to fetch artifact URLs, evidence
+references (`attestation.uri`, `statementUri`, and `registryUri`), and
+identity-resolution endpoints derived from signing metadata. These inputs
+may be attacker-controlled before authentication, so these fetches are a
+server-side request forgery (SSRF) and denial-of-service surface.
+Consumers performing verification MUST:
+
+- Resolve and reject URLs targeting private, loopback, link-local, or
+  cloud metadata addresses (e.g., `127.0.0.0/8`, `::1`,
+  `169.254.0.0/16`, `fc00::/7`, `10.0.0.0/8`, `172.16.0.0/12`,
+  `192.168.0.0/16`), and re-check the resolved address after any
+  redirect.
+- Restrict fetches to the `https` scheme (or inline `data:` URIs) and
+  refuse to follow redirects that cross into a disallowed address range.
+- Enforce a maximum response size and a request timeout. When
+  `attestation.size` is present, reject responses that exceed it; in all
+  cases apply a consumer-defined ceiling.
+- Treat every fetched document as untrusted input.
+
+Consumers SHOULD prefer inline `data:` attestations and Data-URI logos
+to avoid leaking verification activity to third-party endpoints.
 
 ### Digest Format
 
@@ -565,77 +973,451 @@ the lowercase hexadecimal encoding of the hash output. For example:
 Producers SHOULD use SHA-256 [[RFC6234]] or stronger. Consumers
 MUST reject digest values using algorithms shorter than SHA-256.
 
-### Trust Manifest Signatures
+### Signature Object
 
-The `signature` field carries a detached JWS [[RFC7515]] computed
-over the Trust Manifest content. To create or verify a signature:
+A Trust Manifest or catalog root MAY contain one `signature` object. A
+Signature object MUST contain `signer`, `profile`, `issuedAt`, and `jws`, and
+MAY contain `expiresAt`. Unrecognized members follow
+[Version Handling](#version-handling) and remain part of the signed payload.
 
-1. **Canonicalize** the Trust Manifest JSON using JCS (JSON
-   Canonicalization Scheme) [[RFC8785]]. Remove the `signature`
-   field itself before canonicalization.
-2. **Sign** (or verify) the canonical bytes as a detached JWS
-   payload using the publisher's private (or public) key.
-3. **Encode** the resulting JWS in compact serialization and store
-   it in the `signature` field.
+`signer`
+: An absolute URI [[RFC3986]] identifying the party claimed to have issued
+  this endorsement. The applicable signer profile MUST establish that the
+  verification key is authorized to sign for this identity. Consumers MUST
+  NOT infer authentication or authority from this field alone.
 
-This approach ensures the signature is stable regardless of JSON
-key ordering or whitespace, and can be verified independently of the
-artifact content.
+`profile`
+: A non-empty string identifying the signer verification procedure, as defined
+  in [Profile Selection](#profile-selection). It is authenticated as part of
+  the payload but does not itself establish trust in the signer or authority
+  to make the claims.
 
-### Key Resolution
+`issuedAt`
+: An RFC 3339 [[RFC3339]] timestamp asserting when this endorsement was issued.
+  The timestamp is authenticated as part of the payload.
 
-Consumers resolve the signer's public key based on the `identity`
-URI scheme:
+`expiresAt`
+: An OPTIONAL RFC 3339 timestamp after which this endorsement is stale.
+  If present it MUST denote an instant later than `issuedAt`.
 
-DID (e.g., `did:web:example.com`)
-: Resolve the DID Document per the relevant DID method specification
-  and extract the verification key from the `verificationMethod`
-  array.
+`jws`
+: A detached compact JWS [[RFC7515]] over the
+  [payload](#signed-payload-and-jws-construction). The stored form is
+  `encodedProtectedHeader..encodedSignature`.
 
-HTTPS URL (e.g., `https://example.com/.well-known/jwks.json`)
-: Fetch the JWK Set [[RFC7517]] at the specified URL and select the
-  key matching the JWS `kid` header.
+#### Profile Selection
 
-SPIFFE ID (e.g., `spiffe://example.com/service`)
-: Obtain the X.509 SVID from the SPIFFE Workload API and extract
-  the public key from the leaf certificate.
+Consumers MUST select the verification procedure named by `profile`, and
+MUST require that it is both supported and permitted by local policy. They
+MUST NOT infer another profile from `signer`, JWS headers, or other metadata,
+or fall back to another procedure if the selected profile is unsupported,
+disallowed, or fails verification. Such a signature MUST NOT count as a
+verified endorsement; other manifests are evaluated independently.
 
-DNS
-: Resolve the domain's TLS certificate and extract the public key,
-  or look up a DNSKEY/TXT record containing the JWK thumbprint.
+Profiles defined by this specification use reserved names. Independently
+defined profiles MUST use absolute URI identifiers [[RFC3986]] under the
+profile author's control. Authors are encouraged to use a versioned HTTPS
+URL pointing to a human-readable definition of the profile's verification
+requirements. Consumers need an implementation of those requirements;
+retrieving the document does not supply verification behavior. Profile
+identifiers MUST be compared exactly and case-sensitively, without URI
+normalization.
 
-### Verifying Host Identity
+A profile identifier names a defined set of verification requirements. It
+MUST NOT be reused for a different set of requirements. Key rotation under
+those requirements does not change the profile. A consumer MAY impose
+stricter local acceptance requirements without defining another profile.
 
-To verify the host of a catalog:
+The selected profile MUST authenticate the exact `signer` value using its
+specified key-authorization and verification rules. Consumers MUST also
+apply the coverage and authority checks required for the intended endorsement.
+The [`did:web` Publisher Profile](#the-did-web-publisher-profile), for example,
+adds publisher authorization and release coverage to the `did:web` Signer
+Profile.
 
-1. Confirm the catalog was retrieved over HTTPS from the expected
-   domain.
-2. If `host.identifier` is a DID, resolve the DID Document and confirm the
-   hosting domain appears in the DID Document's `service` endpoints.
-3. If `host.trustManifest` is present and signed, verify the
-   signature as described above.
+#### Signed Payload and JWS Construction
 
-### Verifying Publisher Identity
+The payload is the containing Trust Manifest or catalog object, with only
+these two members omitted:
 
-To verify the publisher of an artifact:
+1. The immediate `jws` member of its immediate `signature` object.
+2. Its immediate `additionalSignatures` member, if present.
 
-1. Locate the `publisher-identity` attestation in the Trust
-   Manifest's `attestations` array.
-2. Fetch the attestation document (typically a JWT) from the `uri`.
-3. Verify the JWT signature against the publisher's public key
-   (resolved from `publisher.identifier`).
-4. Confirm the JWT claims bind the `publisher.identifier` to the Trust
-   Manifest's `identity`.
+All other members and values MUST be retained, including `signature.signer`,
+`signature.profile`, `signature.issuedAt`, optional `signature.expiresAt`,
+and unrecognized members. Ignoring an unrecognized field's meaning MUST NOT
+remove it from the payload. The omissions are not recursive: members named
+`jws` or `additionalSignatures` elsewhere remain included. For example, a
+catalog signature includes complete nested Trust Manifests and their signatures.
+
+For example, a signed release-only manifest has this payload:
+
+```json
+{
+  "contributor": "did:web:acme.com",
+  "subject": {
+    "identifier": "urn:air:acme.com:finance:agent",
+    "type": "application/a2a-agent-card+json",
+    "digest": "sha256:56bbd2ff730d81a52951fc2f58809dfb086b4be7a82766dcc18cfe32ff6acbbd"
+  },
+  "signature": {
+    "signer": "did:web:acme.com",
+    "profile": "did-web-v1",
+    "issuedAt": "2026-09-12T10:00:00Z"
+  }
+}
+```
+
+Canonicalize this payload with JCS [[RFC8785]]. Its UTF-8 bytes are the JWS
+payload. Use ordinary base64url-encoded JWS signing input, then omit only the
+payload segment from the stored compact serialization, as specified in
+Appendix F of [[RFC7515]]. Verifiers reconstruct that segment to verify the
+JWS. The JSON value supplied to JCS MUST satisfy its input requirements.
+Large integers that cannot round-trip as IEEE 754 doubles SHOULD be encoded
+as strings.
+
+The protected header MUST contain `alg` and `typ`. The `typ` value MUST
+exactly match the kind of containing object:
+
+| Containing object | Protected `typ` value |
+| --- | --- |
+| Trust Manifest | `ai-catalog-trust-manifest+jws` |
+| Catalog root | `ai-catalog+jws` |
+
+Consumers MUST reject a missing or mismatched `typ`. This authenticated marker
+prevents reusing a manifest signature as a catalog signature or vice versa.
+The `alg` value `none` MUST NOT be accepted. The protected header MUST NOT
+contain `b64`: the unencoded-payload option of [[RFC7797]] is not used. All
+other header parameters, algorithm allowlists, and key-selection rules are
+governed by the applicable signer profile and JWS requirements, including
+rejection of unsupported critical parameters. A successful cryptographic
+check alone establishes neither signer identity nor authority to make the claims.
+
+#### Signature Acceptance and Time
+
+Consumers MUST validate the Signature object's structure, profile selection,
+payload, JWS, and selected signer profile before accepting an
+endorsement. They MUST validate timestamp syntax and compare timestamps as
+instants, not strings.
+Consumers MUST NOT accept an endorsement before `issuedAt` or at or after
+`expiresAt`, when present. Consumers MAY allow a small clock-skew tolerance
+determined by implementation defaults or local policy. A new signature does
+not cryptographically invalidate an old one. Endorsement expiry does not
+replace freshness or validity checks defined by referenced evidence formats.
+
+An invalid, unsupported, or expired signature MUST NOT count as a verified
+endorsement. Other manifests are evaluated independently; consumers MAY
+apply local requirements such as evidence from particular contributors.
+Consumers MUST limit authentication claims based on a Trust Manifest to its
+signed contents and successfully verified subject bindings.
+
+### Entry Release Coverage
+
+Before relying on a Trust Manifest's signature as an endorsement of an entry's
+artifact or of claims about that artifact, consumers MUST require:
+
+- A [verified](#signature-acceptance-and-time) Signature object whose `signer`
+  exactly equals the manifest's `contributor`.
+- A signed `subject` whose `identifier` and `type` exactly equal the
+  corresponding entry fields.
+- Either both `subject.version` and `entry.version` absent, or both present
+  and exactly equal.
+- Either both `subject.digest` and `entry.digest` absent, or both present
+  and exactly equal. When present, the consumer MUST verify artifact bytes
+  against that digest using [Verifying Artifact Integrity](#verifying-artifact-integrity).
+- When `subject.url` is present, an absolute HTTPS URL exactly equal to
+  `entry.url`.
+- At least one of `subject.digest` or `subject.url` present. When both are
+  present, both bindings MUST succeed; URL binding MUST NOT excuse a failed
+  digest check.
+
+These comparisons are between decoded JSON strings and MUST be case-sensitive,
+without URI normalization. Adding, removing, or changing an entry's version
+or digest without the corresponding subject change makes the manifest
+unacceptable for that entry, even if its signature still verifies independently.
+Consumers MUST NOT combine fields from different manifests to establish binding.
+
+A digest binding authenticates exact artifact content. A URL-only binding
+identifies the resource selected by the signer, whose representation can
+change without a new manifest. Consumers MUST NOT treat URL-only binding as
+proof that the signer examined or approved the resource's current bytes.
+Consumers requiring that assurance MUST require a verified digest binding.
+When fetching a signed URL, consumers MUST apply [Safe Fetching](#safe-fetching),
+including the existing checks on redirects. The signature binds the starting
+URL, not a fixed final destination after redirects.
+
+Entry extensions selected through `subject.extensionDigests` can also be
+authenticated under
+[Extension Digest Verification](#extension-digest-verification). The manifest
+does not authenticate entry fields outside its subject bindings, including
+unselected extensions and [unrecognized members](#unrecognized-members)
+directly on the entry. Referenced evidence retains its own verification
+requirements.
+
+### Extension Digest Verification
+
+A contributor MAY authenticate selected entry extensions by including
+`subject.extensionDigests` in its signed manifest. The map keys and digest
+strings are authenticated by the manifest signature. Each binding identifies
+one complete extension value; it does not select nested properties or make
+claims about the presence or absence of unselected extensions. No profile
+defined by this specification requires selecting any entry extension.
+
+For example, this Subject excerpt selects two entry extensions (the digests
+are illustrative placeholders):
+
+```json
+{
+  "extensionDigests": {
+    "com.example.capabilities": "sha256:...",
+    "https://example.org/extensions/assessment": "sha256:..."
+  }
+}
+```
+
+Before treating an entry extension as authenticated by a contributor's Trust
+Manifest, consumers MUST authenticate the contributor and verify the manifest's
+artifact binding under [Entry Release Coverage](#entry-release-coverage).
+For each extension whose authentication they evaluate, consumers MUST:
+
+1. Find its exact key in `subject.extensionDigests`. If absent, this manifest
+   does not authenticate the extension. Keys are compared as decoded JSON
+   strings without case folding, URI normalization, or dereferencing.
+2. Require that exact key to exist in the entry's `extensions` object. A
+   missing member fails the binding; a JSON `null` value is not a missing member.
+3. Canonicalize the entire extension value using JCS [[RFC8785]] and hash its
+   UTF-8 bytes using the algorithm declared by the selected digest. The value
+   MUST satisfy JCS input requirements for this binding to succeed. No members
+   are removed, including nested `signature`, `jws`, or `additionalSignatures`.
+4. Compare the result under [Digest Format](#digest-format). A mismatch,
+   unsupported algorithm, invalid value, or failed canonicalization MUST NOT
+   count as a verified extension binding.
+
+Consumers MUST distinguish between a matching binding, a binding that could
+not be verified, and an extension not selected by the manifest. Verification is
+independent for each selected extension: a failed binding MUST NOT invalidate
+an otherwise verified artifact binding, the manifest's signature, or another
+matching extension binding. Consumers MUST retain the complete manifest,
+including all digest entries, when constructing its signature payload.
+
+Changing or removing a selected extension affects its binding. Adding,
+removing, or changing unselected extensions does not affect these bindings.
+Checking an extension's digest requires the steps above, even when the
+consumer does not understand its semantics.
+
+Successful verification authenticates the contributor's endorsement of that
+extension value. It does not establish who authored or added the extension,
+the truth of that value, or that claims about an older value apply to a
+replacement. Consumers MAY require particular authenticated extensions
+under their own acceptance policies.
+
+### Catalog Snapshot Coverage
+
+A catalog signature covers the entire catalog object, omitting only its own
+`signature.jws` and its own reserved `additionalSignatures` as defined in
+[Signed Payload and JWS Construction](#signed-payload-and-jws-construction).
+This includes `specVersion`, every entry in order, Host Info, extensions, and
+all other present members, including unknown fields.
+
+Nested manifest signatures and nested `additionalSignatures` members remain
+included. Adding, removing, or changing a contribution therefore changes the
+catalog snapshot and requires a new catalog signature. Adding the catalog's
+own reserved `additionalSignatures` does not change its signed payload.
+Snapshot integrity does not replace checks on referenced artifacts or
+establish the authority of entry publishers.
+
+### The `did:web` Signer Profile
+
+This profile is selected by the exact `profile` value `did-web-v1`. It
+authenticates a signer using a root `did:web` DID and an ES256 assertion key.
+It can authenticate a publisher, assessor, registry, or other contributor.
+Authentication does not by itself grant publisher, host, or catalog authority.
+The [`did:web` Publisher Profile](#the-did-web-publisher-profile) adds publisher
+namespace authorization. The [`did:web` Catalog Profile](#the-did-web-catalog-profile)
+establishes attribution to the declared catalog operator.
+
+The Signature object's `signer` MUST be a root `did:web` DID. Its domain
+MUST be lowercase ASCII, with no port, IP address, trailing root dot, or
+Unicode U-label; IDNA A-labels are permitted [[DIDWEB]] [[RFC5890]]
+[[RFC5891]].
+
+Other identity mechanisms, delegated controllers, path-based `did:web` DIDs,
+and algorithms require separately defined profiles. Implementations MAY
+support additional profiles by agreement; they MUST NOT silently apply these
+rules to a different mechanism.
+
+#### JWS Algorithm and Key Requirements
+
+Producers conforming to the `did:web` Signer Profile MUST use ES256 as
+defined by [[RFC7518]]. Consumers implementing the `did:web` Signer Profile
+MUST support ES256 and MUST reject any other `alg` value when applying that
+profile. A different algorithm can be introduced by a future signature
+profile; an implementation-specific choice does not extend the `did:web`
+Signer Profile.
+
+The protected JWS header MUST contain `kid`, identifying the verification
+method that authorizes the signature. It MUST NOT contain `jku`, `jwk`, `x5u`,
+or `x5c`; a verifier applying the `did:web` Signer Profile selects key
+material only through the issuer's DID document, never from a key source named
+by the signature itself.
+
+The protected `kid` MUST be an absolute DID URL consisting of the exact
+`signer` value followed by a non-empty fragment, with no path or query.
+A mismatch MUST fail verification under this profile. It identifies a
+verification method in the signer's DID document.
+
+For example, a signature with `signer` set to `did:web:assessor.example`
+can use `kid` set to `did:web:assessor.example#assertion-key`.
+
+#### DID Document Resolution and Key Selection
+
+The verifier MUST resolve `signer` according to the `did:web` method
+[[DIDWEB]] and process the result as a DID document according to DID Core
+[[DIDCORE]]. The resolution MUST satisfy the safe-fetching requirements in
+[Safe Fetching](#safe-fetching). Resolution fails under the `did:web` Signer
+Profile if the DID document cannot be retrieved and validated or if its `id`
+is not exactly equal to `signer`.
+
+The verification method selected by `kid` MUST be authorized by the DID
+document's `assertionMethod` verification relationship. An
+`assertionMethod` entry can contain the verification method directly or can
+reference a method in the top-level `verificationMethod` collection. After
+resolving relative DID URLs as defined by DID Core, the verifier MUST select
+exactly one verification method whose `id` exactly equals `kid`.
+
+A key's presence in the top-level `verificationMethod` collection does not by
+itself authorize the key to sign an AI Catalog endorsement. A key used only
+for another relationship, such as `authentication` or `keyAgreement`, MUST NOT be accepted.
+The selected verification method's `controller` MUST exactly equal
+`signer`; the `did:web` Signer Profile does not support a verification method
+controlled by another DID.
+
+The selected verification method MUST contain `publicKeyJwk` [[RFC7517]]. The
+JWK MUST describe a P-256 elliptic-curve public key: `kty` MUST be `EC`, `crv`
+MUST be `P-256`, and `x` and `y` MUST contain valid curve coordinates. It MUST
+NOT contain private key material. When present, `alg` MUST be `ES256`, `use`
+MUST be `sig`, and `key_ops` MUST permit `verify`. A `kid` member inside the
+JWK, if present, is not used for verification-method selection; the DID
+verification method's `id` is authoritative.
+
+#### Current-State Verification
+
+This profile verifies against the DID document returned at verification time.
+If the key identified by `kid` is no longer authorized by `assertionMethod`,
+verification does not succeed. The Signature object's `issuedAt` value records a
+claim by the issuer; it is not an independently trusted timestamp and cannot
+prove that a removed key was authorized in the past.
+
+Historical verification requires a trustworthy record of the DID document and
+the relevant key authorization at the time of signing. This specification does
+not define such a record. Applications that require durable historical
+verification need an additional mechanism, such as a versioned DID method,
+transparency log, or independently timestamped signature profile.
+
+#### Verification Result
+
+Signer authentication succeeds only when the Signature object and detached
+JWS satisfy [Signature Object](#signature-object), the DID document resolves
+and authorizes exactly one suitable ES256 key under `assertionMethod`, and
+the signature verifies over the reconstructed payload. The authenticated
+identity is the Signature object's `signer`.
+
+Failure MUST NOT be treated as a verified endorsement. Consumers MAY retain
+or display unverified content, retry temporarily unavailable resolution, or
+reject it according to local policy. A successful signature is acceptable
+as current only after [Signature Acceptance and Time](#signature-acceptance-and-time).
+
+### The `did:web` Publisher Profile
+
+This profile applies the [`did:web` Signer Profile](#the-did-web-signer-profile)
+with two additional requirements:
+
+- **Publisher authorization:** The entry MUST use the standard `urn:air`
+  syntax. Its `{publisher}` component is the text following `urn:air:` and
+  preceding the next colon and MUST satisfy the root `did:web` domain
+  restrictions above. The authenticated signer identity MUST exactly match
+  `did:web:` followed by that component. Subdomain, suffix, and
+  organizational-ownership heuristics MUST NOT be used.
+- **Release binding:** The signature MUST satisfy
+  [Entry Release Coverage](#entry-release-coverage), including the signed subject
+  matching the entry and verification of every present digest or URL binding.
+
+For `urn:air:example.com:billing:agent`, the publisher signer is therefore
+`did:web:example.com`. A valid signature by an assessor can endorse claims
+about that same release, but does not satisfy publisher authorization.
+Matching the publisher domain proves namespace control, not reputation,
+claim accuracy, or artifact safety. Consumers choose which publishers and
+claims meet their trust policies. A publisher MAY issue a signed manifest
+containing only its contributor identity, subject, and signature to endorse
+the artifact release.
+
+### Catalog Authorization
+
+Consumers accepting a signature as a catalog endorsement MUST establish its
+signer's authority for the catalog using a catalog-authorization profile or
+configured policy. The following profile establishes attribution to the
+operator identified in the signed Host Info.
+
+#### The `did:web` Catalog Profile
+
+This profile applies the [`did:web` Signer Profile](#the-did-web-signer-profile)
+with two additional requirements:
+
+- **Catalog coverage:** The root signature MUST satisfy
+  [Catalog Snapshot Coverage](#catalog-snapshot-coverage), including the
+  protected JWS `typ` value `ai-catalog+jws`.
+- **Operator attribution:** The catalog MUST contain `host.identifier`, and
+  its value MUST exactly equal the authenticated root `signature.signer`.
+  Consumers MUST compare the decoded JSON strings case-sensitively, without
+  URI normalization. The Signer Profile's root `did:web` restrictions apply.
+
+The Catalog Profile uses the Signer Profile's `profile: "did-web-v1"` and
+adds the checks above for accepting a catalog endorsement. A matching unsigned
+`host.identifier` alone does not establish operator attribution.
+
+For example, a catalog with `host.identifier` set to `did:web:registry.example`
+and a valid root signature from that DID satisfies operator attribution.
+This authenticates the snapshot as that declared operator's endorsement.
+It does not establish the operator's reputation, legal identity, or that
+this is the catalog expected by a particular application. Consumers determine
+whether the authenticated operator meets their trust policy. The profile
+neither binds the catalog to its retrieval URL nor establishes publisher
+authority for its entries.
+
+HTTPS authenticates the serving domain for transport. A DID document's
+service endpoint may describe a location, but is not by itself proof that
+the retrieved catalog was signed by that identity.
+
+### Publisher and Policy Metadata
+
+A Trust Manifest signature does not authenticate the entry's `publisher`
+object, which is outside its payload. Consumers MUST distinguish publisher
+authority established by the Publisher Profile from display metadata supplied
+or endorsed by another entity. This specification does not define a
+verification profile for a `publisher-identity` attestation.
+
+Policy URLs are carried in the [Policy URLs extension](#policy-urls-extension).
+Their authentication is optional through the ordinary extension-digest
+mechanism. An accepted publisher endorsement of the artifact does not imply
+that it authenticates the policy extension. A matching extension binding
+attributes its values to that manifest's contributor; it does not authenticate
+the contents of documents served at those URLs.
 
 ### Verifying Artifact Integrity
 
-When a Trust Manifest includes `provenance` entries with `sourceDigest`:
+When an entry contains `digest`, verify its artifact representation as follows:
 
-1. Fetch the artifact content from the entry's `url`.
-2. Compute the digest using the algorithm specified in the
-   `sourceDigest` field.
-3. Compare the computed digest to the declared value. Reject the
-   artifact if they differ.
+1. Retrieve bytes from `entry.url`, or use `entry.data`, observing
+   [Safe Fetching](#safe-fetching).
+2. Compute the digest of the retrieved bytes or the UTF-8 JCS-canonicalized
+   `data` value using the algorithm named by `entry.digest`.
+3. Compare with `entry.digest`. A mismatch MUST fail artifact verification.
+
+A matching digest alone does not authenticate its source. Accepting an
+endorsement additionally requires the signature, subject matching, and
+applicable authority checks in [Entry Release Coverage](#entry-release-coverage).
+The optional `provenance[].sourceDigest` identifies an upstream source and
+MUST NOT be substituted for the digest of this entry's artifact.
 
 ### Verifying Attestations
 
@@ -647,16 +1429,39 @@ For each attestation in the `attestations` array:
 3. Validate the attestation per its `type` (e.g., verify a JWT
    signature, confirm a PDF certificate is current).
 
+### Provenance Statements
+
+A Provenance Link MAY reference a signed provenance statement via
+`statementUri` and the key that signed it via `signatureRef`. The statement's
+own format MUST define its signature algorithm, signer authorization,
+key-selection rules, and verification procedure. The `did:web` Publisher
+Profile for Entry Trust Manifests does not automatically apply to a provenance
+statement, whose issuer may be a builder, transparency service, or other party.
+
+To process such a statement:
+
+1. Fetch the statement document from `statementUri`, observing
+   [Safe Fetching](#safe-fetching).
+2. Validate the statement and its signature according to the statement
+   format's verification procedure and the consumer's trust policy.
+   `signatureRef` can assist key discovery when that format defines how to use
+   it, but the value is not a trust anchor by itself.
+3. Confirm the statement's subject matches `entry.digest`, when present.
+   Without an entry digest, content binding requires the evidence format's
+   own verification procedure; a matching URL alone does not establish it.
+   Treat an unverifiable statement as absent, not as a failure of the artifact
+   itself.
+
 # Organizing Catalogs
 
 As catalogs grow, a flat list of entries becomes unwieldy. Because any
-catalog entry can have a `mediaType` of `application/ai-catalog+json`,
+catalog entry can have a `type` of `application/ai-catalog+json`,
 catalogs are naturally composable — an entry can reference or inline
 another AI Catalog, creating a hierarchy of any depth.
 
 ## Nested Catalog Entries
 
-A catalog entry whose `mediaType` is `application/ai-catalog+json`
+A catalog entry whose `type` is `application/ai-catalog+json`
 references (via `url`) or embeds (via `data`) another AI Catalog
 document. This mechanism supports two complementary use cases:
 
@@ -667,28 +1472,28 @@ its own `host` and entries:
 
 ```json
 {
-  "specVersion": "1.0",
+  "specVersion": "0.9",
   "host": {
     "displayName": "Acme Enterprise AI",
     "identifier": "did:web:acme-corp.com"
   },
   "entries": [
     {
-      "identifier": "urn:acme:catalog:finance",
+      "identifier": "urn:air:acme.com:finance:catalog",
       "displayName": "Finance Services",
-      "mediaType": "application/ai-catalog+json",
+      "type": "application/ai-catalog+json",
       "url": "https://acme.com/catalogs/finance.json"
     },
     {
-      "identifier": "urn:acme:catalog:ml",
+      "identifier": "urn:air:acme.com:ml:catalog",
       "displayName": "ML Models",
-      "mediaType": "application/ai-catalog+json",
+      "type": "application/ai-catalog+json",
       "url": "https://acme.com/catalogs/ml.json"
     },
     {
-      "identifier": "urn:acme:catalog:devops",
+      "identifier": "urn:air:acme.com:devops:catalog",
       "displayName": "DevOps Tools",
-      "mediaType": "application/ai-catalog+json",
+      "type": "application/ai-catalog+json",
       "url": "https://acme.com/catalogs/devops.json"
     }
   ]
@@ -702,9 +1507,9 @@ agent, an MCP server, and a dataset together:
 
 ```json
 {
-  "identifier": "urn:acme:plugin:finance-suite",
+  "identifier": "urn:air:acme.com:finance-suite:plugin",
   "displayName": "Finance Plugin",
-  "mediaType": "application/ai-catalog+json",
+  "type": "application/ai-catalog+json",
   "url": "https://acme.com/plugins/finance-suite.json",
   "publisher": {
     "identifier": "did:web:acme-corp.com",
@@ -717,7 +1522,7 @@ The document at that URL would itself be an AI Catalog containing
 the A2A agent, MCP server, and dataset entries.
 
 A nested catalog entry is a regular catalog entry — it has an
-`identifier`, may carry a `trustManifest`, and may include a
+`identifier`, may carry `trustManifests`, and may include a
 `publisher`. An entry inside a nested catalog MAY reuse the same
 `identifier` as an entry elsewhere; this indicates the same logical
 artifact.
@@ -727,42 +1532,224 @@ depth to prevent circular references. A depth limit of 4 is
 RECOMMENDED. Implementations MAY support deeper nesting but SHOULD
 document their limit.
 
-# Metadata Extensibility {#metadata-extensibility}
+# Extensions
 
-The `metadata` property appears on the AI Catalog top-level object,
+The `extensions` property appears on the AI Catalog top-level object,
 on Catalog Entry objects, and on Trust Manifest objects. It provides
 a single, well-defined extension point for custom or vendor-specific
-properties.
+properties, and it is the only extension point whose keys and values
+this specification defines. Members outside `extensions` that this
+specification does not define are handled under
+[Unrecognized Members](#unrecognized-members).
 
-## Key Naming
+## Format and Key Naming
 
-Metadata keys MUST be non-empty strings. To avoid collisions between
-independent publishers, the following conventions are RECOMMENDED:
+The `extensions` field is a JSON object (map). Each key in the object MUST
+represent the extension type (namespace), and the corresponding value contains the extension data.
 
-- **Reverse-DNS prefix** for vendor-specific keys:
+To avoid collisions between independent publishers, the keys MUST
+be a valid URL or a reverse-DNS string:
+
+- **Reverse-DNS prefix** for vendor-specific extensions:
   `com.example.confidenceScore`, `io.acme.deploymentRegion`.
-- **Short, unqualified names** for keys the publisher considers
-  broadly useful and unlikely to conflict: `repository`, `homepage`,
-  `license`.
-- **Avoid keys that duplicate** defined catalog fields (`displayName`,
-  `description`, `tags`, `version`). Consumers MAY ignore metadata
-  entries that shadow standard fields.
+- **URL prefix** for publicly accessible extension schemas:
+  `https://cisco.com/extensions/security-scan`.
 
-## Reserved Keys
+Consumers that do not recognize an extension key MUST ignore its semantics
+without throwing an error. They MUST retain its value when constructing a
+signed payload and apply [Extension Digest Verification](#extension-digest-verification)
+when evaluating its authentication through a manifest.
 
-No metadata keys are reserved by this specification. Future
-specification versions MAY promote commonly used metadata keys into
-standard fields. When this occurs, the metadata key SHOULD be
-retained for backward compatibility and the standard field takes
-precedence.
+For example, a catalog entry with `extensions` representing metadata and a custom schema:
 
-## Value Types
+```json
+{
+  "specVersion": "0.9",
+  "entries": [
+    {
+      "identifier": "urn:air:treasury.gov:okf/fiscaldata",
+      "type": "text/vnd.okf+markdown",
+      "url": "https://data.example.com/fiscaldata.md",
+      "tags": ["finance", "treasury"],
+      "extensions": {
+        "https://ai-catalog.org/extensions/metadata": {
+          "location": "US-West",
+          "environment": "staging",
+          "version-compatible": [">=1.0.0"]
+        },
+        "https://openknowledgeformat.org/ns#": {
+          "@context": {
+            "us-gaap": "https://xbrl.fasb.org/us-gaap/",
+            "ifrs": "https://xbrl.ifrs.org/taxonomy/"
+          },
+          "type": "Financial Dataset",
+          "taxonomy": "us-gaap",
+          "conformsTo": ["us-gaap:Revenue", "ifrs:Revenue"]
+        }
+      }
+    }
+  ]
+}
+```
 
-Metadata values MAY be any valid JSON type (string, number, boolean,
-array, object, null). Consumers that do not recognize a metadata key
-SHOULD ignore it.
+## Official Extensions
 
-# Version Handling {#version-handling}
+While publishers are free to create custom extensions, this specification
+defines a set of "Official" known types for commonly requested schemas:
+
+1. **Metadata** (`https://ai-catalog.org/extensions/metadata`)
+   - Used to store generic, schemaless key-value pairs.
+2. **Policy URLs** (`https://ai-catalog.org/extensions/policy-urls`)
+   - Links to the policies governing an artifact, defined below.
+
+As custom extensions become highly popular, the AI-Catalog TSC may promote
+them to Official Known Types or core standard fields in future specification versions.
+
+### Policy URLs Extension
+
+The official extension key `https://ai-catalog.org/extensions/policy-urls`
+identifies links to policies governing the entry's artifact. It is used in
+`entry.extensions`. Its value MUST be a JSON object. The following members
+are OPTIONAL:
+
+`privacyPolicyUrl`
+: A string containing a URL to the privacy policy governing this artifact.
+
+`termsOfServiceUrl`
+: A string containing a URL to the terms of service governing this artifact.
+
+A publisher or catalog operator MAY populate this extension. An operator's
+own catalog policy is not a substitute for the artifact's governing policy.
+The extension's presence does not establish who authenticated its values.
+
+A contributor MAY authenticate the complete extension value through
+`subject.extensionDigests`, as specified in
+[Extension Digest Verification](#extension-digest-verification). No profile
+defined by this specification requires this coverage. Signing authenticates
+the URL strings, not the contents of policy documents that can change at
+those URLs. Consumers fetching those documents MUST follow
+[Safe Fetching](#safe-fetching).
+
+For example, this entry excerpt supplies both links:
+
+```json
+{
+  "extensions": {
+    "https://ai-catalog.org/extensions/policy-urls": {
+      "privacyPolicyUrl": "https://example.com/privacy",
+      "termsOfServiceUrl": "https://example.com/terms"
+    }
+  }
+}
+```
+
+# Unrecognized Members
+
+The AI Catalog top-level object, Catalog Entry, Host Info, and Publisher
+objects are open: in addition to the members this specification defines,
+they MAY contain members it does not define. Such members are *unrecognized members*.
+
+This specification assigns no meaning to any unrecognized member. It takes
+no position on any convention a producer follows when choosing them,
+including conventions defined by other specifications. A producer may use
+unrecognized members to follow such a convention, to annotate a private
+catalog, or to experiment with a candidate field before proposing it.
+
+## Consumer Requirements
+
+Consumers:
+
+- MUST NOT reject a document because it contains unrecognized members.
+- MUST NOT derive semantics defined by this specification from an
+  unrecognized member. An unrecognized member MUST NOT alter how a consumer
+  interprets `identifier`, `type`, `url`, `data`, `version`, or any other
+  defined member.
+- SHOULD preserve unrecognized members, unchanged, when republishing or
+  re-serializing a catalog or entry, for example when a catalog operator
+  incorporates an entry from another catalog. Preservation is best effort:
+  an implementation bound to a fixed data model, such as a strongly typed
+  SDK, MAY drop members it cannot represent.
+- MUST retain unrecognized members when constructing a signed payload, as
+  required by
+  [Signed Payload and JWS Construction](#signed-payload-and-jws-construction).
+
+Conformance tooling MAY report unrecognized members as informational
+output, for example to surface a misspelled member name, but MUST NOT treat
+their presence as a conformance failure.
+
+## No Stability Guarantee
+
+Any member name this specification does not define MAY be defined by a
+future version, with any meaning. A producer that relies on an unrecognized
+member accepts that risk, and this specification does not coordinate with
+any outside convention before defining a member. Producers that want a
+stable, publisher-owned place for custom data SHOULD use
+[`extensions`](#extensions), whose namespaced keys cannot collide with
+members this specification defines later.
+
+A future major version MAY narrow or close these objects, depending on how
+the ecosystem uses them.
+
+## Trust and Signing
+
+Unrecognized members within a Trust Manifest are signed as part of that
+Trust Manifest (see
+[Signed Payload and JWS Construction](#signed-payload-and-jws-construction)).
+Unrecognized members anywhere within a catalog are signed as part of that
+catalog's signature (see
+[Catalog Snapshot Coverage](#catalog-snapshot-coverage)), subject to
+[Catalog Authorization](#catalog-authorization). In both cases the
+signature authenticates that the signer published those bytes, not what
+they mean.
+
+## Relationship to `extensions`
+
+| | `extensions` | Unrecognized members |
+|---|---|---|
+| **Defined by this specification** | Yes: key rules and official extensions | No |
+| **Can collide with a future core member** | No, keys are namespaced | Yes, no stability guarantee |
+| **Meaning to a consumer of this specification** | Whatever the extension defines | None |
+| **Handling** | Ignore unknown keys; retain in signed payloads | Ignore; preserve on republication; retain in signed payloads |
+| **Intended for** | Publisher-owned, named extensions | Outside conventions, local annotations, experimentation |
+
+## Examples
+
+These examples are illustrative. None of them is a convention this
+specification defines or recommends.
+
+**Local annotations in a private catalog.** An internal catalog that is
+never federated may annotate entries with members meaningful only inside the
+organization. These are bare names, so they carry the
+[no stability guarantee](#no-stability-guarantee) above; an organization that
+wants protection against future collisions uses `extensions` instead.
+
+```json
+{
+  "identifier": "urn:air:example.com:hr:benefits-agent",
+  "type": "application/a2a-agent-card+json",
+  "url": "https://agents.example.com/benefits/.well-known/agent-card.json",
+  "costCenter": "CC-4471",
+  "approvedBy": "platform-security",
+  "reviewDate": "2026-09-30"
+}
+```
+
+**Prototyping a candidate field.** An implementer can ship a field that is
+under discussion for a future version, gather experience, and bring that
+experience to the proposal. Until the field is defined, consumers of this
+specification ignore it.
+
+```json
+{
+  "identifier": "urn:air:example.com:weather",
+  "type": "application/mcp-server-card+json",
+  "url": "https://api.example.com/mcp/weather.json",
+  "lifecycle": "deprecated",
+  "supersededBy": "urn:air:example.com:weather-v2"
+}
+```
+
+# Version Handling
 
 The `specVersion` field identifies which version of this specification
 a catalog conforms to. This section defines how producers and consumers
@@ -770,8 +1757,12 @@ handle version differences.
 
 ## Version Format
 
-The `specVersion` value is a "Major.Minor" string (e.g., "1.0",
+The `specVersion` value is a "Major.Minor" string (e.g., "0.9", "1.0",
 "1.1", "2.0"). Major and minor components are non-negative integers.
+
+Catalogs implementing this v0.9 release candidate use `"0.9"`. The
+planned final v1.0 specification will use `"1.0"`; v0.9 is not an alias
+for v1.0, and consumers should not assume compatibility between them.
 
 ## Compatibility Rules
 
@@ -779,7 +1770,8 @@ Minor version increments (e.g., 1.0 → 1.1)
 : The specification adds new OPTIONAL fields or features. Documents
   conforming to a higher minor version are backward-compatible with
   consumers that understand the same major version. Consumers MUST
-  ignore unrecognized fields.
+  ignore unrecognized members as described in
+  [Unrecognized Members](#unrecognized-members).
 
 Major version increments (e.g., 1.x → 2.0)
 : The specification introduces breaking changes (removed fields,
@@ -794,8 +1786,9 @@ Consumers SHOULD:
 - Parse the `specVersion` field before processing the document.
 - Accept documents whose major version matches their supported major
   version, regardless of minor version differences.
-- Ignore unrecognized fields (forward compatibility within a major
-  version).
+- Ignore unrecognized members, and preserve them when republishing
+  (forward compatibility within a major version; see
+  [Unrecognized Members](#unrecognized-members)).
 - Reject documents whose major version is higher than the highest
   major version they support, with an informative error message.
 
@@ -827,8 +1820,9 @@ following well-known URI [[RFC8615]]:
 
 Clients performing domain-level discovery SHOULD attempt to retrieve
 this well-known URL. If a valid AI Catalog document is returned, the
-client SHOULD use the `url` entries to retrieve individual artifacts
-and their associated Trust Manifests.
+client SHOULD use the entries' `url` values to retrieve individual
+artifacts. Trust metadata, when present, is carried inline on the
+entries as Trust Manifests.
 
 Use of the well-known URI is OPTIONAL. Hosts that publish catalogs at
 other locations (e.g., as part of an API response or a package
@@ -875,9 +1869,12 @@ procedure is:
 3. If neither is found, optionally fall back to the well-known URI
    `/.well-known/ai-catalog.json` as described in
    [Well-Known URI](#well-known-uri).
-4. Retrieve the discovered URL. If the response has a media type of
-   `application/ai-catalog+json` and contains a valid `specVersion`
-   field, treat it as the site's AI Catalog.
+4. Retrieve the discovered URL. If the response carries a JSON media
+   type (`application/ai-catalog+json` is preferred, but a generic
+   type such as `application/json` is acceptable, per
+   [Location Independence](#location-independence)) and the document
+   contains a valid `specVersion` field, treat it as the site's AI
+   Catalog.
 
 This mechanism allows any website to surface its AI tools, agents,
 and services to visiting agents through a standard, machine-readable
@@ -896,13 +1893,12 @@ A conformant Minimal Catalog is a JSON document with media type
 
 - `specVersion` — the specification version string
 - `entries` — an array of Catalog Entry objects, each containing at
-  minimum `identifier`, `displayName`, `mediaType`, and exactly one of `url` or
+  minimum `identifier`, `type`, and exactly one of `url` or
   `data`
 
-All other fields (`host`, `publisher`, `trustManifest`,
-`metadata`) are OPTIONAL. This level is sufficient for use cases that
-only need a simple list of AI artifacts — for example, a catalog of
-MCP servers or A2A agents.
+All other defined members are OPTIONAL. This level supports consumers that
+only need a simple list of artifacts. Each manifest in `trustManifests`, when
+present at any level, MUST satisfy [Manifest Validity](#manifest-validity).
 
 ## Level 2: Discoverable Catalog
 
@@ -916,11 +1912,29 @@ In addition to Level 1 requirements, a Discoverable Catalog:
 
 In addition to Level 2 requirements, a Trusted Catalog:
 
-- Includes `trustManifest` objects on entries and/or the host, as
-  defined in [Trust Manifest](#trust-manifest)
-- MAY include `publisher` objects on entries with verifiable identifiers
-- Enables verifiable identity, compliance attestations, and provenance
-  tracking
+- Includes an acceptably signed, publisher-authorized Trust Manifest on each
+  entry whose publisher authenticity is to be relied upon, using
+  [The `did:web` Publisher Profile](#the-did-web-publisher-profile).
+- Consumers MUST authenticate signers, verify signatures and endorsement
+  times, and enforce [Entry Release Coverage](#entry-release-coverage), including
+  artifact content verification when a digest is present, before relying on
+  signed claims. URL-only binding does not establish exact-content endorsement.
+- Additional contributors MAY provide their own Trust Manifests. Before
+  relying on their claims, consumers MUST verify each contributor's signature
+  and the subject binding to the same entry release.
+- Consumers MUST distinguish the initial interoperable `did:web` profiles
+  from other profiles supported by private agreement. Future profiles can
+  define additional interoperable authentication and authorization mechanisms.
+- SHOULD provide catalog-level integrity through a content-addressed channel
+  or a signature satisfying [Catalog Snapshot Coverage](#catalog-snapshot-coverage)
+  and [the `did:web` Catalog Profile](#the-did-web-catalog-profile) or another
+  applicable operator-authorization profile or configured policy.
+- MAY include signed attestations, provenance, and manifest extensions,
+  according to consumer policy.
+
+Conformance does not imply that every optional signature is acceptable or
+that every claim is true. Unverified additional contributions do not by
+themselves invalidate an independently verified publisher endorsement.
 
 Implementations at any level are fully conformant with this
 specification. Consumers MAY ignore fields defined at higher
@@ -941,27 +1955,22 @@ appropriate to their threat model.
   This prevents passive eavesdropping and casual tampering but does
   not protect against compromised hosting or DNS hijack.
 
-**Layer 1 — Trust Manifest with Provenance**
-: The catalog entry includes a Trust Manifest containing provenance
-  links with `sourceDigest` values. After fetching an artifact, the
-  consumer can hash the content and compare it to the digest recorded
-  in the provenance link. This detects artifact tampering in transit.
-  However, because the Trust Manifest is a peer element in the catalog
-  (not embedded in the artifact), an attacker who controls the catalog
-  document can substitute both the artifact URL and the Trust Manifest
-  with matching values. **Digest verification without signature
-  verification guards against transport-level tampering but not
-  catalog-level substitution.**
+**Layer 1 — Artifact Digest**
+: `entry.digest` allows consumers to compare fetched or embedded content
+  with the declared digest. Without an authenticated endorsement, an attacker
+  controlling the catalog can substitute both the content and the digest.
+  A provenance source digest describes the source, not the entry's
+  representation.
 
-**Layer 2 — Signed Trust Manifest**
-: The Trust Manifest includes a `signature` field (detached JWS).
-  The consumer verifies the signature against the publisher's public
-  key before trusting any claims in the Trust Manifest — including
-  provenance digests, attestations, and identity bindings. This closes
-  the substitution gap from Layer 1: an attacker cannot forge a
-  signed Trust Manifest without the publisher's private key.
-  Consumers SHOULD verify signatures when present and SHOULD reject
-  Trust Manifests whose signature does not validate.
+**Layer 2 — Trust Manifest Signatures**
+: A manifest signature binds its complete claims to the artifact identifier,
+  version when present, type, and a digest or HTTPS URL through its signed
+  subject. The consumer authenticates its signer, checks every present artifact
+  binding, and evaluates authority for the intended claim. A digest binds exact
+  content; a URL-only endorsement permits the resource's representation to change.
+  Independent contributor
+  manifests can coexist. A valid signature over one contribution does not
+  authenticate another or establish completeness of the catalog.
 
 **Layer 3 — Content-Addressed Distribution (OCI)**
 : The catalog is distributed through an OCI registry where all content
@@ -978,7 +1987,7 @@ as advisory, not authoritative.
 
 ## Nested Catalog Depth and Circular References
 
-Clients processing nested catalogs MUST enforce a maximum recursion
+Clients processing nested catalogs SHOULD enforce a maximum recursion
 depth to prevent denial-of-service attacks via deeply nested or
 circular catalog references. A maximum depth of 4 is RECOMMENDED.
 
@@ -1001,16 +2010,46 @@ this threat:
   unauthorized modification.
 - **Layer 1** enables post-fetch integrity checks but does not prevent
   whole-entry substitution.
-- **Layer 2** prevents Trust Manifest forgery, ensuring provenance
-  digests and attestations are authentic.
+- **Layer 2** binds the signed Trust Manifest to the logical artifact and
+  its exact content or HTTPS resource through the signed `subject`. It prevents
+  catalog intermediaries from substituting a different representation under
+  a digest binding or a different URL under URL binding, and prevents release
+  relabeling. URL-only binding does not prevent changes at the selected origin.
 - **Layer 3** makes modification structurally impossible through
   content-addressing.
+
+## Trust Manifest Substitution
+
+Because a Trust Manifest is a peer element of the catalog entry rather
+than part of the artifact, an attacker who can write the catalog
+document can attempt to substitute the artifact, the Trust Manifest, or
+both. This specification defends against substitution with three
+compounding mechanisms:
+
+- **Release binding.** Every accepted artifact endorsement jointly covers
+  subject identifier, type, version when present, and a digest or HTTPS URL,
+  plus the claims relied upon. Consumers check subject-to-entry equality and
+  every present artifact binding. URL-only binding authenticates a resource
+  location, not immutable content.
+- **Signer and claim authority.** Contributor identities are not proof. Publisher
+  authorization requires the authenticated signer to match the publisher
+  namespace; contributor attribution requires authentication as that
+  contributor. An attacker's signature under its own identity does not
+  authenticate another publisher or contributor.
+- **Catalog-level integrity.** Manifest signatures do not prevent adding,
+  removing, or reordering complete entries. Hosts SHOULD provide a signature
+  satisfying [Catalog Snapshot Coverage](#catalog-snapshot-coverage), with
+  operator authorization, or an authenticated content-addressed channel.
+
+Signatures do not prove that a newer manifest, omitted contributor, or revoked
+evidence does not exist. Consumers requiring freshness beyond acceptable
+endorsement times need an appropriate update source and evidence policy.
 
 ## Identifier Typosquatting
 
 Catalog entries are identified by URIs/URNs. An attacker can register
-identifiers similar to legitimate ones (e.g., `urn:acme:agent:financ`
-vs. `urn:acme:agent:finance`) to trick consumers into using a
+identifiers similar to legitimate ones (e.g., `urn:air:acme.com:financ:agent`
+vs. `urn:air:acme.com:finance:agent`) to trick consumers into using a
 malicious artifact.
 
 Registries and consumers SHOULD implement similarity checks on
@@ -1025,7 +2064,8 @@ year may no longer reflect current practices.
 
 Consumers SHOULD:
 
-- Check the `updatedAt` field on catalog entries to assess freshness.
+- Check acceptable contributor endorsement times; unsigned entry `updatedAt`
+  is only an advisory listing timestamp.
 - Independently verify attestation documents are current when making
   trust decisions.
 - Treat attestations as evidence, not guarantees — the attestation
@@ -1042,14 +2082,14 @@ MUST treat it as untrusted input. In particular:
 - Content with HTML or script-capable media types MUST be sandboxed
   and MUST NOT be executed in the consumer's security context.
 - Consumers SHOULD validate that the `data` content is well-formed
-  JSON (or the expected format for the declared `mediaType`) before
+  JSON (or the expected format for the declared `type`) before
   processing.
 
 ## Privacy Considerations
 
 Logo URLs SHOULD use Data URIs [[RFC2397]] to avoid leaking client
 information through image fetch requests. Publishers SHOULD carefully
-consider what information is included in `metadata` extension fields.
+consider what information is included in `extensions` fields.
 
 # Data Model Overview
 
@@ -1062,31 +2102,42 @@ classDiagram
         specVersion string
         entries CatalogEntry[]
         host HostInfo
+        signature Signature
     }
     class HostInfo {
         displayName string
         identifier string
-        trustManifest TrustManifest
     }
     class CatalogEntry {
         identifier string
         displayName string
-        mediaType string
+        type string
         url | data
         version string
         publisher Publisher
-        trustManifest TrustManifest
+        trustManifests TrustManifest[]
+        digest string
     }
     class Publisher {
         identifier string
         displayName string
     }
     class TrustManifest {
-        identity string
+        contributor string
+        subject Subject
+        signature Signature
         trustSchema TrustSchema
         attestations Attestation[]
         provenance ProvenanceLink[]
-        signature string
+        extensions object
+    }
+    class Subject {
+        identifier string
+        type string
+        digest string
+        url string
+        version string
+        extensionDigests object
     }
     class TrustSchema {
         identifier string
@@ -1096,7 +2147,6 @@ classDiagram
     class Attestation {
         type string
         uri string
-        mediaType string
         digest string
     }
     class ProvenanceLink {
@@ -1104,14 +2154,23 @@ classDiagram
         sourceId string
         sourceDigest string
     }
+    class Signature {
+        signer string
+        profile string
+        issuedAt string
+        expiresAt string
+        jws string
+    }
     AICatalog --> "*" CatalogEntry : entries
     AICatalog --> "0..1" HostInfo : host
     CatalogEntry --> "0..1" Publisher : publisher
-    CatalogEntry --> "0..1" TrustManifest : trustManifest
-    HostInfo --> "0..1" TrustManifest : trustManifest
+    CatalogEntry --> "*" TrustManifest : trustManifests
     TrustManifest --> "0..1" TrustSchema : trustSchema
     TrustManifest --> "*" Attestation : attestations
     TrustManifest --> "*" ProvenanceLink : provenance
+    AICatalog --> "0..1" Signature : signature
+    TrustManifest --> "0..1" Signature : signature
+    TrustManifest --> "0..1" Subject : subject
     CatalogEntry --> "0..1" AICatalog : nested
 </pre>
 
@@ -1119,8 +2178,9 @@ classDiagram
 
 ## Media Type Registration: application/ai-catalog+json
 
-This section registers the `application/ai-catalog+json` media type
-[[RFC6838]] in the "Application" registry.
+This section specifies the requested registration of the
+`application/ai-catalog+json` media type [[RFC6838]] in the "Application"
+registry.
 
 Type name:
 : application
@@ -1166,8 +2226,8 @@ Restrictions on usage:
 
 ## Link Relation Registration: ai-catalog
 
-This section registers the `ai-catalog` link relation type in the
-IANA "Link Relations" registry [[RFC8288]].
+This section specifies the requested registration of the `ai-catalog`
+link relation type in the IANA "Link Relations" registry [[RFC8288]].
 
 Relation Name:
 : ai-catalog
@@ -1182,8 +2242,8 @@ Reference:
 
 ## Well-Known URI Registration: ai-catalog.json
 
-This section registers the `ai-catalog.json` well-known URI in the
-IANA "Well-Known URIs" registry [[RFC8615]].
+This section specifies the requested registration of the `ai-catalog.json`
+well-known URI in the IANA "Well-Known URIs" registry [[RFC8615]].
 
 URI Suffix:
 : ai-catalog.json
@@ -1201,8 +2261,15 @@ Related Information:
 
 # CDDL Schema
 
-The following CDDL [[RFC8610]] defines the normative schema for AI
-Catalog and Trust Manifest documents.
+The following CDDL [[RFC8610]] defines the structural schema. The normative
+prose additionally constrains contributor URIs, manifest substance, subject
+binding, timestamp validity, and signature verification. The `AICatalog`,
+`CatalogEntry`, `HostInfo`, and `Publisher` maps are explicitly open
+(`* text => any`), as defined in
+[Unrecognized Members](#unrecognized-members). The Trust Manifest maps
+describe recognized members only; under [Version Handling](#version-handling),
+consumers MUST ignore unrecognized members when validating any of these
+structures, but MUST retain them when constructing signed payloads.
 
 ## AI Catalog
 
@@ -1211,7 +2278,10 @@ AICatalog = {
   specVersion: text,
   ? host: HostInfo,
   entries: [* CatalogEntry],
-  ? metadata: { * text => any }
+  ? signature: Signature,
+  ? additionalSignatures: any,
+  ? extensions: { * text => any },
+  * text => any
 }
 
 HostInfo = {
@@ -1219,27 +2289,30 @@ HostInfo = {
   ? identifier: text,
   ? documentationUrl: text,
   ? logoUrl: text,
-  ? trustManifest: TrustManifest
+  * text => any
 }
 
 CatalogEntry = {
   identifier: text,
-  displayName: text,
-  mediaType: text,
+  ? displayName: text,
+  type: text,
   (url: text // data: any),
   ? version: text,
   ? description: text,
   ? tags: [* text],
   ? publisher: Publisher,
-  ? trustManifest: TrustManifest,
+  ? digest: text,
+  ? trustManifests: [* TrustManifest],
   ? updatedAt: tdate,
-  ? metadata: { * text => any }
+  ? extensions: { * text => any },
+  * text => any
 }
 
 Publisher = {
   identifier: text,
   displayName: text,
-  ? identityType: text
+  ? identityType: text,
+  * text => any
 }
 ```
 
@@ -1247,15 +2320,30 @@ Publisher = {
 
 ```
 TrustManifest = {
-  identity: text,
-  ? identityType: text,
+  contributor: text,
+  ? subject: Subject,
+  ? signature: Signature,
+  ? additionalSignatures: any,
   ? trustSchema: TrustSchema,
   ? attestations: [* Attestation],
   ? provenance: [* ProvenanceLink],
-  ? privacyPolicyUrl: text,
-  ? termsOfServiceUrl: text,
-  ? signature: text,
-  ? metadata: { * text => any }
+  ? extensions: { * text => any }
+}
+
+Subject = {
+  identifier: text,
+  type: text,
+  (digest: text, ? url: text // url: text),
+  ? version: text,
+  ? extensionDigests: { * text => text }
+}
+
+Signature = {
+  signer: text,
+  profile: text,
+  issuedAt: tdate,
+  ? expiresAt: tdate,
+  jws: text
 }
 
 TrustSchema = {
@@ -1268,7 +2356,6 @@ TrustSchema = {
 Attestation = {
   type: text,
   uri: text,
-  mediaType: text,
   ? digest: text,
   ? size: uint,
   ? description: text
@@ -1284,14 +2371,27 @@ ProvenanceLink = {
 }
 ```
 
+## Official Extension Values
+
+The value under the `https://ai-catalog.org/extensions/policy-urls` key in
+`entry.extensions` has the following structure:
+
+```
+PolicyUrls = {
+  ? privacyPolicyUrl: text,
+  ? termsOfServiceUrl: text
+}
+```
+
 # Example: Multi-Artifact Catalog with Nested Catalog
 
 The following example shows an AI Catalog that contains a mix of
-artifact types including a nested catalog packaging related artifacts:
+artifact types including a nested catalog packaging related artifacts.
+Digest and JWS strings in illustrative examples are placeholders.
 
 ```json
 {
-  "specVersion": "1.0",
+  "specVersion": "0.9",
   "host": {
     "displayName": "Acme Services Inc.",
     "identifier": "did:web:acme-corp.com",
@@ -1299,92 +2399,108 @@ artifact types including a nested catalog packaging related artifacts:
   },
   "entries": [
     {
-      "identifier": "urn:acme:agent:finance-a2a",
-      "displayName": "Acme Finance A2A Agent",
+      "identifier": "urn:air:acme.com:finance-a2a:a2a",
       "version": "2.1.0",
-      "mediaType": "application/a2a-agent-card+json",
+      "type": "application/a2a-agent-card+json",
       "url": "https://api.acme-corp.com/agents/finance.json",
       "description": "A2A agent for financial workflows.",
       "tags": ["finance", "a2a"],
       "publisher": {
-        "identifier": "did:web:acme-corp.com",
+        "identifier": "did:web:acme.com",
         "displayName": "Acme Financial Corp"
       },
-      "trustManifest": {
-        "identity": "urn:acme:agent:finance-a2a",
-        "attestations": [
-          {
-            "type": "publisher-identity",
-            "uri": "https://trust.acme.com/certs/publisher.jwt",
-            "mediaType": "application/jwt",
-            "description": "Verifies did:web:acme-corp.com as publisher"
-          },
-          {
-            "type": "SOC2-Type2",
-            "uri": "https://trust.acme.com/reports/soc2.pdf",
-            "mediaType": "application/pdf",
-            "digest": "sha256:a1b2c3d4e5f6"
-          }
-        ],
-        "privacyPolicyUrl": "https://acme.com/legal/privacy",
-        "termsOfServiceUrl": "https://acme.com/legal/terms"
+      "updatedAt": "2026-03-15T10:00:00Z",
+      "extensions": {
+        "https://ai-catalog.org/extensions/policy-urls": {
+          "privacyPolicyUrl": "https://acme.com/legal/privacy",
+          "termsOfServiceUrl": "https://acme.com/legal/terms"
+        }
       },
-      "updatedAt": "2026-03-15T10:00:00Z"
+      "trustManifests": [
+        {
+          "contributor": "did:web:acme.com",
+          "attestations": [
+            {
+              "type": "SOC2-Type2",
+              "uri": "https://trust.acme.com/reports/soc2.pdf",
+              "digest": "sha256:a1b2c3d4e5f67890abcdef1234567890abcdef1234567890abcdef1234567890"
+            }
+          ]
+        }
+      ]
     },
     {
-      "identifier": "urn:acme:server:finance-mcp",
-      "displayName": "Acme Finance MCP Server",
+      "identifier": "urn:air:acme.com:finance-mcp:mcp",
       "version": "1.4.0",
-      "mediaType": "application/mcp-server-card+json",
-      "url": "https://api.acme-corp.com/.well-known/mcp/server-card.json",
+      "type": "application/mcp-server-card+json",
+      "url": "https://api.acme-corp.com/mcp/server-card",
       "description": "MCP server with finance tools.",
-      "tags": ["finance", "mcp"],
+      "tags": [
+        "finance",
+        "mcp"
+      ],
       "updatedAt": "2026-03-15T10:00:00Z"
     },
     {
-      "identifier": "urn:acme:plugin:finance-suite",
+      "identifier": "urn:air:acme.com:finance-suite:plugin",
       "displayName": "Acme Finance Suite",
-      "mediaType": "application/ai-catalog+json",
+      "type": "application/ai-catalog+json",
       "description": "A2A agent + MCP server + dataset for finance workflows.",
-      "tags": ["finance", "suite"],
+      "tags": [
+        "finance",
+        "suite"
+      ],
       "data": {
-        "specVersion": "1.0",
+        "specVersion": "0.9",
         "entries": [
           {
-            "identifier": "urn:acme:agent:finance-a2a",
-            "displayName": "Finance A2A Agent",
-            "mediaType": "application/a2a-agent-card+json",
+            "identifier": "urn:air:acme.com:finance-a2a:a2a",
+            "type": "application/a2a-agent-card+json",
             "url": "https://api.acme-corp.com/agents/finance.json"
           },
           {
-            "identifier": "urn:acme:server:finance-mcp",
-            "displayName": "Finance MCP Server",
-            "mediaType": "application/mcp-server-card+json",
-            "url": "https://api.acme-corp.com/.well-known/mcp/server-card.json"
+            "identifier": "urn:air:acme.com:finance-mcp:mcp",
+            "type": "application/mcp-server-card+json",
+            "url": "https://api.acme-corp.com/mcp/server-card"
           },
           {
-            "identifier": "urn:acme:data:market-2026q1",
+            "identifier": "urn:air:acme.com:market-2026q1:dataset",
             "displayName": "Market Dataset Q1 2026",
-            "mediaType": "application/parquet",
+            "type": "application/parquet",
             "url": "https://data.acme-corp.com/market-2026q1.parquet",
-            "trustManifest": {
-              "identity": "urn:acme:data:market-2026q1",
-              "provenance": [
-                {
-                  "relation": "publishedFrom",
-                  "sourceId": "oci://registry.acme.com/data/market:2026q1",
-                  "sourceDigest": "sha256:99998888..."
-                }
-              ]
-            }
+            "trustManifests": [
+              {
+                "contributor": "did:web:acme.com",
+                "provenance": [
+                  {
+                    "relation": "publishedFrom",
+                    "sourceId": "oci://registry.acme.com/data/market:2026q1",
+                    "sourceDigest": "sha256:99998888..."
+                  }
+                ]
+              }
+            ]
           }
         ]
       },
-      "trustManifest": {
-        "identity": "urn:acme:plugin:finance-suite",
-        "signature": "eyJhbGciOiJFUzI1NiJ9..detached"
-      },
-      "updatedAt": "2026-03-20T14:00:00Z"
+      "updatedAt": "2026-03-20T14:00:00Z",
+      "digest": "sha256:22223333444455556666777788889999aaaabbbbccccddddeeeeffff00001111",
+      "trustManifests": [
+        {
+          "contributor": "did:web:acme.com",
+          "subject": {
+            "identifier": "urn:air:acme.com:finance-suite:plugin",
+            "type": "application/ai-catalog+json",
+            "digest": "sha256:22223333444455556666777788889999aaaabbbbccccddddeeeeffff00001111"
+          },
+          "signature": {
+            "signer": "did:web:acme.com",
+            "profile": "did-web-v1",
+            "issuedAt": "2026-03-20T14:00:00Z",
+            "jws": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImRpZDp3ZWI6YWNtZS5jb20jcmVsZWFzZS1zaWduaW5nLWtleSIsInR5cCI6ImFpLWNhdGFsb2ctdHJ1c3QtbWFuaWZlc3QrandzIn0..detached-jws-signature"
+          }
+        }
+      ]
     }
   ]
 }
@@ -1399,40 +2515,39 @@ document:
 
 ```json
 {
-  "specVersion": "1.0",
+  "specVersion": "0.9",
   "host": {
     "displayName": "Acme Enterprise AI",
     "identifier": "did:web:acme-corp.com"
   },
   "entries": [
     {
-      "identifier": "urn:acme:agent:assistant",
-      "displayName": "Acme Corporate Assistant",
+      "identifier": "urn:air:acme.com:assistant:agent",
       "version": "3.0.0",
-      "mediaType": "application/a2a-agent-card+json",
+      "type": "application/a2a-agent-card+json",
       "url": "https://api.acme-corp.com/agents/assistant.json",
       "description": "General-purpose corporate assistant agent."
     },
     {
-      "identifier": "urn:acme:catalog:finance",
+      "identifier": "urn:air:acme.com:finance:catalog",
       "displayName": "Finance Services",
-      "mediaType": "application/ai-catalog+json",
+      "type": "application/ai-catalog+json",
       "url": "https://acme-corp.com/catalogs/finance.json",
       "description": "Financial agents, MCP servers, and datasets.",
       "tags": ["finance", "trading", "compliance"]
     },
     {
-      "identifier": "urn:acme:catalog:engineering",
+      "identifier": "urn:air:acme.com:engineering:catalog",
       "displayName": "Engineering Tools",
-      "mediaType": "application/ai-catalog+json",
+      "type": "application/ai-catalog+json",
       "url": "https://acme-corp.com/catalogs/engineering.json",
       "description": "CI/CD agents, code review tools, and DevOps servers.",
       "tags": ["engineering", "devops", "ci-cd"]
     },
     {
-      "identifier": "urn:acme:catalog:ml-models",
+      "identifier": "urn:air:acme.com:ml-models:catalog",
       "displayName": "ML Models",
-      "mediaType": "application/ai-catalog+json",
+      "type": "application/ai-catalog+json",
       "url": "https://acme-corp.com/catalogs/ml-models.json",
       "description": "Model cards and inference endpoints.",
       "tags": ["ml", "models", "inference"]
@@ -1454,43 +2569,45 @@ containing both protocol-specific entries:
 
 ```json
 {
-  "identifier": "urn:acme:agent:finance",
+  "identifier": "urn:air:acme.com:finance:agent",
   "displayName": "Acme Finance Agent",
-  "mediaType": "application/ai-catalog+json",
+  "type": "application/ai-catalog+json",
   "description": "Finance agent accessible via both MCP and A2A protocols.",
-  "tags": ["finance", "dual-protocol"],
+  "tags": [
+    "finance",
+    "dual-protocol"
+  ],
   "publisher": {
-    "identifier": "did:web:acme-corp.com",
+    "identifier": "did:web:acme.com",
     "displayName": "Acme Financial Corp"
   },
   "data": {
-    "specVersion": "1.0",
+    "specVersion": "0.9",
     "entries": [
       {
-        "identifier": "urn:acme:agent:finance:mcp",
-        "displayName": "Acme Finance MCP Server",
-        "mediaType": "application/mcp-server-card+json",
-        "url": "https://api.acme-corp.com/.well-known/mcp/server-card.json"
+        "identifier": "urn:air:acme.com:finance:mcp",
+        "type": "application/mcp-server-card+json",
+        "url": "https://api.acme-corp.com/mcp/server-card"
       },
       {
-        "identifier": "urn:acme:agent:finance:a2a",
-        "displayName": "Acme Finance A2A Agent",
-        "mediaType": "application/a2a-agent-card+json",
+        "identifier": "urn:air:acme.com:finance:a2a",
+        "type": "application/a2a-agent-card+json",
         "url": "https://api.acme-corp.com/agents/finance"
       }
     ]
   },
-  "trustManifest": {
-    "identity": "urn:acme:agent:finance",
-    "attestations": [
-      {
-        "type": "SOC2-Type2",
-        "uri": "https://trust.acme-corp.com/reports/soc2.pdf",
-        "mediaType": "application/pdf",
-        "digest": "sha256:a1b2c3d4e5f6"
-      }
-    ]
-  }
+  "trustManifests": [
+    {
+      "contributor": "did:web:acme.com",
+      "attestations": [
+        {
+          "type": "SOC2-Type2",
+          "uri": "https://trust.acme-corp.com/reports/soc2.pdf",
+          "digest": "sha256:a1b2c3d4e5f67890abcdef1234567890abcdef1234567890abcdef1234567890"
+        }
+      ]
+    }
+  ]
 }
 ```
 
@@ -1498,707 +2615,6 @@ The outer entry represents the logical agent as a single discoverable
 artifact with its own trust metadata. The `data` field inlines a
 catalog with protocol-specific entries, allowing clients to choose
 MCP or A2A based on their capabilities.
-
-# Mapping to OCI Distribution
-
-This appendix describes how AI Catalog documents can be distributed
-through OCI registries, enabling content-addressed storage, signing,
-and replication using existing container infrastructure.
-
-## Logical Format vs. Physical Distribution
-
-The AI Catalog specification defines a **logical format**: a JSON
-document with `entries`, `displayName`, `mediaType`, and `trustManifest`
-fields that are immediately meaningful to anyone working with AI
-artifacts. Authors write simple JSON. APIs serve simple JSON. Clients
-consume simple JSON.
-
-OCI provides a **physical distribution layer**: content-addressed
-storage, cryptographic signing via Cosign/Notation, global replication
-through registries, and referrer-based metadata association. These are
-valuable infrastructure capabilities, but OCI's data model uses
-container-oriented vocabulary (`manifests`, `layers`, `config`,
-`digest`) that does not naturally describe a catalog of AI artifacts.
-
-This specification treats OCI as one distribution option, not as the
-canonical data model. The logical AI Catalog format remains the
-authoring and consumption interface. Tooling bridges the two:
-
-```
-Authoring                         Distribution                    Consumption
-─────────                         ────────────                    ───────────
-ai-catalog.json    ──pack──►    OCI Registry     ──unpack──►   ai-catalog.json
-  entries[]                       Index/Manifests                  entries[]
-  trustManifest                   Referrers                        trustManifest
-```
-
-This separation means:
-
-- **Simplicity for authors**: Publishers write AI Catalog JSON using
-  domain vocabulary. No knowledge of OCI manifests, digests, or layer
-  descriptors is required.
-- **Simplicity for consumers**: Clients that fetch from
-  `/.well-known/ai-catalog.json` or a registry API receive the logical
-  JSON format. They never need to parse OCI structures.
-- **Power for infrastructure**: Registries that want content-addressed
-  integrity, signing, and replication can store catalogs as OCI
-  artifacts using the mapping defined below.
-
-## Conceptual Mapping
-
-The OCI image specification (v1.1+) supports arbitrary artifact types
-through the `artifactType` field. The following table maps AI Catalog
-concepts to their OCI physical equivalents:
-
-| AI Catalog (Logical) | OCI (Physical) |
-|:---|:---|
-| AI Catalog document | OCI Image Index with `artifactType: "application/ai-catalog+json"` |
-| Catalog Entry | OCI Image Manifest with `artifactType` set to the entry's `mediaType` |
-| Entry `mediaType` | Manifest `artifactType` field |
-| Entry artifact content | Manifest `layers[0]` blob (the protocol-specific document) |
-| Entry metadata (name, tags, publisher) | Manifest `config` blob and/or `annotations` |
-| Nested Catalog Entry | Nested OCI Image Index referenced from the parent index |
-| Trust Manifest | OCI Referrer artifact with `subject` pointing to the entry manifest |
-| Trust Manifest attestations | Individual OCI Referrer artifacts per attestation |
-| Signing | Cosign / Notation signatures as OCI Referrers |
-
-## Packing: AI Catalog to OCI
-
-Tooling converts an AI Catalog JSON document into OCI artifacts:
-
-1. **Each catalog entry** becomes an OCI Image Manifest. The entry's
-   artifact content (A2A card, MCP Server Card, skill definition) is
-   stored as a `layers[0]` blob. Common metadata (name, description,
-   publisher) is stored as the `config` blob or as `annotations`.
-
-2. **The catalog itself** becomes an OCI Image Index whose `manifests`
-   array references the per-entry manifests by digest.
-
-3. **Trust Manifests** become OCI Referrer artifacts attached to their
-   entry manifests via the `subject` field. Attestation documents
-   (JWTs, PDFs, SLSA provenance) become individual referrer layers.
-
-4. **Nested catalog entries** become nested OCI Image Indexes.
-
-```
-oci://registry.acme.com/ai-catalog:latest          (Image Index)
-  ├── manifest: finance-a2a-agent                   (Manifest)
-  │     ├── config: { name, description, publisher }
-  │     ├── layers[0]: a2a-card.json
-  │     └── referrer: trust-manifest                (Referrer)
-  │           ├── config: trust-manifest.json
-  │           └── layers: [publisher.jwt, soc2.pdf]
-  ├── manifest: finance-mcp-server                  (Manifest)
-  │     ├── config: { name, description }
-  │     └── layers[0]: mcp-server.json
-  └── index: finance-suite                          (Nested Index)
-        ├── manifest: suite-a2a-agent
-        └── manifest: suite-mcp-server
-```
-
-## Unpacking: OCI to AI Catalog
-
-Tooling converts OCI artifacts back to an AI Catalog JSON document:
-
-1. Fetch the OCI Image Index for the catalog.
-2. For each manifest in the index, extract the `config` blob
-   (entry metadata) and `layers[0]` blob (artifact content).
-3. Query the Referrers API for each manifest to discover Trust
-   Manifests and attestations.
-4. Assemble the logical AI Catalog JSON with `entries[]` and
-   `trustManifest` fields.
-
-The result is a standard `application/ai-catalog+json` document
-indistinguishable from one authored by hand.
-
-## OCI Image Index Example
-
-The following shows the OCI physical representation of an AI Catalog
-containing two entries. Note that this is generated by tooling, not
-authored by hand:
-
-```json
-{
-  "schemaVersion": 2,
-  "mediaType": "application/vnd.oci.image.index.v1+json",
-  "artifactType": "application/ai-catalog+json",
-  "manifests": [
-    {
-      "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:aaa111...",
-      "size": 1024,
-      "artifactType": "application/a2a-agent-card+json",
-      "annotations": {
-        "ai-catalog.identifier": "urn:acme:agent:finance-a2a",
-        "ai-catalog.displayName": "Acme Finance A2A Agent"
-      }
-    },
-    {
-      "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:bbb222...",
-      "size": 512,
-      "artifactType": "application/mcp-server-card+json",
-      "annotations": {
-        "ai-catalog.identifier": "urn:acme:server:finance-mcp",
-        "ai-catalog.displayName": "Acme Finance MCP Server"
-      }
-    }
-  ],
-  "annotations": {
-    "ai-catalog.specVersion": "1.0",
-    "ai-catalog.host.displayName": "Acme Services Inc."
-  }
-}
-```
-
-## Signing and Verification
-
-Because OCI distribution uses content-addressed digests, signing is
-handled by existing OCI tooling rather than embedded signature fields:
-
-```
-# Sign an entry manifest
-cosign sign registry.example.com/ai/finance-a2a@sha256:aaa111...
-
-# Verify
-cosign verify registry.example.com/ai/finance-a2a@sha256:aaa111...
-
-# Attach SLSA provenance
-cosign attest --predicate provenance.json --type slsaprovenance \
-  registry.example.com/ai/finance-a2a@sha256:aaa111...
-```
-
-These signatures and attestations are discoverable via the OCI
-Referrers API and can be mapped back to Trust Manifest attestation
-objects during unpacking.
-
-## Relationship to OCI-Native Proposals
-
-Some proposals (such as the AAIF AI Card OCI schema) take an
-OCI-native approach where the OCI Image Manifest *is* the data model.
-In that model, the AI Card is an OCI Manifest, protocol cards are
-OCI layers, and the catalog is an OCI Image Index consumed directly.
-
-This specification takes a different position: the logical JSON format
-is the primary interface, and OCI is a distribution substrate. The
-tradeoffs are:
-
-| Concern | Logical-first (this spec) | OCI-native |
-|:---|:---|:---|
-| Authoring | Write simple JSON with domain vocabulary | Write JSON conforming to OCI Manifest schema |
-| Vocabulary | `entries`, `displayName`, `mediaType`, `trustManifest` | `manifests`, `layers`, `config`, `annotations` |
-| Minimum viable serving | Static JSON file at any URL (optionally well-known) | OCI registry or static OCI layout |
-| Signing | Detached JWS in logical format; Cosign/Notation in OCI | Cosign/Notation only |
-| Content integrity | Optional digests in Trust Manifest | Guaranteed by OCI content-addressing |
-| Ecosystem compatibility | Any HTTP server, any registry, any CDN | OCI-compliant registries |
-| Adoption barrier | Low — familiar JSON | Higher — requires OCI familiarity |
-
-Both approaches can coexist. A tooling bridge converts between them
-losslessly, allowing simple consumers to work with the logical format
-while infrastructure-oriented deployments leverage OCI distribution.
-
-# Mapping to MCP Registry server.json
-
-This appendix describes how the MCP Registry `server.json` format
-(see [modelcontextprotocol/registry](https://github.com/modelcontextprotocol/registry))
-relates to AI Catalog, enabling MCP servers to be discovered alongside
-other AI artifacts through a unified catalog.
-
-> **Note:** The MCP ecosystem defines two distinct metadata documents
-> for servers. The **Registry `server.json`** is an installable package
-> descriptor (package coordinates, transports, environment variables).
-> The **MCP Server Card** ([SEP-1649](#relationship-to-mcp-server-cards-sep-1649))
-> is a runtime discovery document at `/.well-known/mcp/server-card.json`
-> describing capabilities, tools, and authentication. An AI Catalog
-> entry can reference either artifact depending on the use case — use
-> `server.json` for installable packages and Server Cards for
-> connectable HTTP endpoints.
-
-## Overview
-
-The MCP Registry defines a `server.json` format for describing MCP
-servers. Each `server.json` document captures everything needed to
-install, configure, and connect to a single MCP server: package
-coordinates (npm, PyPI, NuGet, OCI), remote endpoints (streamable-http,
-SSE), transport configuration, environment variables, and CLI arguments.
-
-In AI Catalog terms, a `server.json` document is the **artifact
-content** — the native metadata that a Catalog Entry references. The
-AI Catalog does not duplicate or redefine `server.json` fields.
-Instead, it provides the discovery and trust layer that `server.json`
-does not address.
-
-## Conceptual Mapping
-
-| MCP `server.json` | AI Catalog Equivalent |
-|:---|:---|
-| `server.json` document (whole file) | Artifact content via entry `url` or `data` |
-| `name` (reverse-DNS identifier) | Entry `identifier` (mapped to URI form) |
-| `title` | Entry `displayName` |
-| `description` | Entry `description` |
-| `version` | Entry `version` |
-| `repository` | Entry `metadata.repository` |
-| `packages[]` (npm, pypi, nuget, oci) | Inside the artifact — not surfaced in catalog |
-| `remotes[]` (streamable-http, sse) | Inside the artifact — not surfaced in catalog |
-| `environmentVariables[]` | Inside the artifact — not surfaced in catalog |
-| `_meta` | Entry `metadata` for catalog-level hints; otherwise stays in artifact |
-| *(not in server.json)* | Entry `publisher` |
-| *(not in server.json)* | Entry `trustManifest` (identity, attestations, provenance) |
-| *(not in server.json)* | Entry `tags` for cross-artifact discovery |
-| MCP Registry (centralized service) | AI Catalog (decentralized, any URL) |
-
-## Separation of Concerns
-
-The `server.json` format and AI Catalog address different concerns:
-
-server.json (Operational)
-: How do I install this server? What packages, transports, arguments,
-  and environment variables does it need?
-
-AI Catalog (Discovery + Trust)
-: What servers exist? Who published them? Can I trust them? Where is
-  their metadata?
-
-This separation means the AI Catalog entry is thin — it points at the
-`server.json` and adds only what `server.json` lacks: publisher
-identity, trust verification, and cross-ecosystem discoverability.
-
-## MCP Server as Catalog Entry
-
-An MCP server listed in the Registry maps to a Catalog Entry whose
-`url` points to the `server.json` document and whose `mediaType`
-reflects the Registry format:
-
-```json
-{
-  "identifier": "urn:mcp:io.modelcontextprotocol.anonymous/brave-search",
-  "displayName": "Brave Search",
-  "version": "1.0.2",
-  "mediaType": "application/json",
-  "url": "https://registry.modelcontextprotocol.io/servers/brave-search/server.json",
-  "description": "MCP server for Brave Search API integration",
-  "tags": ["search", "brave", "web"],
-  "publisher": {
-    "identifier": "did:web:modelcontextprotocol.io",
-    "displayName": "Model Context Protocol"
-  },
-  "trustManifest": {
-    "identity": "urn:mcp:io.modelcontextprotocol.anonymous/brave-search",
-    "attestations": [
-      {
-        "type": "publisher-identity",
-        "uri": "https://registry.modelcontextprotocol.io/certs/publisher.jwt",
-        "mediaType": "application/jwt",
-        "description": "Verifies did:web:modelcontextprotocol.io as publisher"
-      }
-    ],
-    "provenance": [
-      {
-        "relation": "publishedFrom",
-        "sourceId": "https://github.com/modelcontextprotocol/servers",
-        "registryUri": "https://registry.npmjs.org"
-      }
-    ]
-  },
-  "metadata": {
-    "repository": "https://github.com/modelcontextprotocol/servers"
-  },
-  "updatedAt": "2026-03-15T10:00:00Z"
-}
-```
-
-The `url` points to the complete `server.json`. A client fetches the
-catalog entry for discovery and trust evaluation, then retrieves the
-`server.json` for operational details (packages, transports, env vars).
-
-> **Note:** This example uses `application/json` because the MCP
-> Registry has not registered a dedicated media type for `server.json`.
-> When referencing an MCP Server Card (SEP-1649) instead, use
-> `application/mcp-server-card+json` — see
-> [Relationship to MCP Server Cards](#relationship-to-mcp-server-cards-sep-1649).
-
-## MCP Registry as AI Catalog
-
-The MCP Registry — a centralized index of MCP servers — can be
-represented as an AI Catalog. This enables clients that understand
-`application/ai-catalog+json` to discover MCP servers alongside A2A
-agents, skills, and other artifacts:
-
-```json
-{
-  "specVersion": "1.0",
-  "host": {
-    "displayName": "MCP Server Registry",
-    "identifier": "did:web:modelcontextprotocol.io",
-    "documentationUrl": "https://modelcontextprotocol.io/docs"
-  },
-  "entries": [
-    {
-      "identifier": "urn:mcp:io.modelcontextprotocol.anonymous/brave-search",
-      "displayName": "Brave Search",
-      "version": "1.0.2",
-      "mediaType": "application/json",
-      "url": "https://registry.modelcontextprotocol.io/servers/brave-search/server.json",
-      "description": "MCP server for Brave Search API integration",
-      "tags": ["search", "brave"]
-    },
-    {
-      "identifier": "urn:mcp:io.github.modelcontextprotocol/filesystem",
-      "displayName": "Filesystem",
-      "version": "1.0.2",
-      "mediaType": "application/json",
-      "url": "https://registry.modelcontextprotocol.io/servers/filesystem/server.json",
-      "description": "MCP server for filesystem operations",
-      "tags": ["filesystem", "files"]
-    },
-    {
-      "identifier": "urn:mcp:io.github.example/weather-mcp",
-      "displayName": "Weather",
-      "version": "0.5.0",
-      "mediaType": "application/json",
-      "url": "https://registry.modelcontextprotocol.io/servers/weather/server.json",
-      "description": "Python MCP server for weather data access",
-      "tags": ["weather", "python"],
-      "publisher": {
-        "identifier": "did:web:example.github.io",
-        "displayName": "Example Corp"
-      }
-    }
-  ]
-}
-```
-
-## Decentralized Discovery
-
-The MCP Registry is a centralized service. AI Catalog enables
-decentralized discovery: any domain can publish its MCP servers at
-`/.well-known/ai-catalog.json` without registering with a central
-authority.
-
-A vendor hosting its own MCP servers can publish:
-
-```
-https://api.acme-corp.com/.well-known/ai-catalog.json
-```
-
-Clients and crawlers discover the catalog via the well-known URL,
-find entries by `mediaType`, and fetch the referenced artifacts for
-operational details — whether those are MCP Server Cards, Registry
-`server.json` documents, or other AI artifact formats.
-
-The centralized MCP Registry and decentralized AI Catalogs are
-complementary. The registry can serve an AI Catalog as its response
-format, while individual domains publish their own catalogs for
-direct discovery.
-
-## What AI Catalog Adds to server.json
-
-The `server.json` format has no trust or identity layer. AI Catalog
-fills this gap:
-
-1. **Publisher identity**: Verifiable publisher with DID or domain
-   anchor, absent from `server.json`.
-2. **Trust verification**: Attestations (SOC2, HIPAA, publisher
-   identity proofs) via the Trust Manifest.
-3. **Provenance**: Links to source repositories, registries, and
-   build artifacts with cryptographic digests.
-4. **Signing**: Detached JWS signature on the Trust Manifest for
-   integrity verification.
-5. **Cross-ecosystem discovery**: MCP servers become discoverable
-   alongside A2A agents, plugins, and datasets through a single
-   catalog format.
-6. **Composability**: MCP servers can be packaged with related
-   artifacts (A2A agents, datasets) in nested catalogs.
-
-## Relationship to MCP Server Cards (SEP-1649)
-
-MCP Server Cards
-([SEP-1649](https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1649))
-define a static discovery document for individual HTTP-based MCP
-servers at `/.well-known/mcp/server-card.json`. A Server Card mirrors
-the MCP initialization handshake response: it carries the server's
-name, version, transport configuration, capabilities, authentication
-requirements, and optionally the full list of tools, resources, and
-prompts.
-
-AI Catalog and MCP Server Cards address different layers of discovery:
-
-MCP Server Card (per-server)
-: What does this specific MCP server offer? What transport does it
-  use? What tools and resources are available? What authentication
-  is required?
-
-AI Catalog (cross-artifact)
-: What artifacts does this domain offer? Who published them? Can I
-  trust them? What other artifact types are available alongside MCP
-  servers?
-
-The two mechanisms layer naturally. An AI Catalog entry for an MCP
-server can reference the Server Card as its artifact content:
-
-```json
-{
-  "identifier": "urn:mcp:example.com:finance-server",
-  "displayName": "Acme Finance MCP Server",
-  "mediaType": "application/mcp-server+json",
-  "url": "https://api.acme-corp.com/.well-known/mcp/server-card.json",
-  "description": "MCP server for financial data and trading tools",
-  "tags": ["finance", "mcp"],
-  "publisher": {
-    "identifier": "did:web:acme-corp.com",
-    "displayName": "Acme Financial Corp"
-  },
-  "trustManifest": {
-    "identity": "urn:mcp:example.com:finance-server",
-    "attestations": [
-      {
-        "type": "publisher-identity",
-        "uri": "https://trust.acme-corp.com/certs/publisher.jwt",
-        "mediaType": "application/jwt"
-      },
-      {
-        "type": "SOC2-Type2",
-        "uri": "https://trust.acme-corp.com/reports/soc2.pdf",
-        "mediaType": "application/pdf",
-        "digest": "sha256:a1b2c3d4e5f6"
-      }
-    ]
-  }
-}
-```
-
-A client discovering MCP servers follows this flow:
-
-1. Fetch `/.well-known/ai-catalog.json` to discover all artifacts on
-   a domain (MCP servers, A2A agents, plugins, etc.).
-2. Filter entries by `mediaType` to find MCP servers.
-3. Evaluate the Trust Manifest for publisher identity and attestations.
-4. Fetch the Server Card at the entry's `url` for operational details
-   (transport, capabilities, tools, authentication).
-5. Connect to the MCP server using the transport configuration from
-   the Server Card.
-
-This separation ensures that AI Catalog provides the trust and
-cross-ecosystem indexing layer, while the MCP Server Card provides the
-protocol-specific operational details. A domain with multiple MCP
-servers publishes one AI Catalog listing all of them, with each entry
-pointing to its respective Server Card.
-
-# Mapping to Claude Code Plugins Marketplace
-
-This appendix describes how the Anthropic Claude Code Plugins
-marketplace format (see
-[claude-plugins-official](https://github.com/anthropics/claude-plugins-official))
-maps to AI Catalog, enabling Claude Code plugins to be discovered,
-indexed, and distributed through a unified catalog alongside other AI
-artifacts.
-
-## Overview
-
-The Claude Code Plugins marketplace is defined by a `marketplace.json`
-file that lists available plugins. Each plugin is a directory containing
-a `.claude-plugin/plugin.json` metadata file and optional components:
-MCP server configurations (`.mcp.json`), slash commands (`commands/`),
-agent definitions (`agents/`), and skill definitions (`skills/`).
-
-```
-marketplace.json                    # Top-level plugin directory
-plugins/
-  example-plugin/
-    .claude-plugin/
-      plugin.json                   # Plugin metadata (name, description, author)
-    .mcp.json                       # MCP server config (optional)
-    commands/                       # Slash commands (optional)
-    agents/                         # Agent definitions (optional)
-    skills/                         # Skill definitions (optional)
-    README.md
-```
-
-## Conceptual Mapping
-
-| Claude Plugins Marketplace | AI Catalog Equivalent |
-|:---|:---|
-| `marketplace.json` (whole file) | AI Catalog document (top-level) |
-| Marketplace `name` | Catalog `host.displayName` |
-| Marketplace `description` | Catalog `metadata.description` |
-| Marketplace `owner` | Catalog `host` (with `identifier` derived from owner) |
-| `plugins[]` array | Catalog `entries[]` array |
-| Plugin `name` | Entry `displayName` and `identifier` (derived as URN) |
-| Plugin `description` | Entry `description` |
-| Plugin `category` | Entry `tags[]` (first tag) |
-| Plugin `tags` | Entry `tags[]` (merged with category) |
-| Plugin `author` | Entry `publisher` |
-| Plugin `source` (url, git-subdir, or path) | Entry `url` (pointing to the plugin repository) |
-| Plugin `source.sha` | Entry `trustManifest.provenance[].sourceDigest` |
-| Plugin `homepage` | Entry `metadata.homepage` |
-| Plugin `.claude-plugin/plugin.json` | The artifact content (referenced via `url`) |
-| *(not in marketplace)* | Entry `trustManifest` (identity, attestations) |
-| *(not in marketplace)* | Entry `mediaType` |
-| Centralized marketplace repo | AI Catalog (decentralized, any URL) |
-
-## Source Types
-
-The marketplace supports three source types for plugins. Each maps
-differently to AI Catalog entry fields:
-
-Direct URL source
-: `{"source": "url", "url": "https://github.com/org/repo.git", "sha": "..."}`
-  maps to entry `url` pointing at the repository, with `sha` captured
-  as provenance digest.
-
-Git subdirectory source
-: `{"source": "git-subdir", "url": "org/repo", "path": "plugins/name", "ref": "main"}`
-  maps to entry `url` constructed from the repository, path, and ref.
-
-Local path source
-: `"./plugins/name"` or `"./external_plugins/name"` maps to entry `url`
-  pointing at the known repository location for the plugin directory.
-
-## Marketplace as AI Catalog
-
-The `marketplace.json` from
-[claude-plugins-official](https://github.com/anthropics/claude-plugins-official)
-maps to an AI Catalog where each plugin is an entry:
-
-```json
-{
-  "specVersion": "1.0",
-  "host": {
-    "displayName": "Claude Code Plugins Directory",
-    "identifier": "did:web:anthropic.com",
-    "documentationUrl": "https://code.claude.com/docs/en/plugins"
-  },
-  "entries": [
-    {
-      "identifier": "urn:claude-plugin:anthropic:agent-sdk-dev",
-      "displayName": "agent-sdk-dev",
-      "mediaType": "application/vnd.anthropic.claude-plugin+json",
-      "url": "https://github.com/anthropics/claude-plugins-official/tree/main/plugins/agent-sdk-dev",
-      "description": "Development kit for working with the Claude Agent SDK",
-      "tags": ["development"],
-      "publisher": {
-        "identifier": "did:web:anthropic.com",
-        "displayName": "Anthropic"
-      },
-      "metadata": {
-        "homepage": "https://github.com/anthropics/claude-plugins-public/tree/main/plugins/agent-sdk-dev"
-      }
-    },
-    {
-      "identifier": "urn:claude-plugin:adspirer:ads-agent",
-      "displayName": "adspirer-ads-agent",
-      "mediaType": "application/vnd.anthropic.claude-plugin+json",
-      "url": "https://github.com/amekala/adspirer-mcp-plugin.git",
-      "description": "Cross-platform ad management for Google Ads, Meta Ads, TikTok Ads, and LinkedIn Ads.",
-      "tags": ["productivity", "ads"],
-      "metadata": {
-        "homepage": "https://www.adspirer.com"
-      },
-      "trustManifest": {
-        "identity": "urn:claude-plugin:adspirer:ads-agent",
-        "provenance": [
-          {
-            "relation": "publishedFrom",
-            "sourceId": "https://github.com/amekala/adspirer-mcp-plugin",
-            "sourceDigest": "sha1:aa70dbdbbbb843e94a794c10c2b13f5dd66b5e40"
-          }
-        ]
-      }
-    },
-    {
-      "identifier": "urn:claude-plugin:aikido:security",
-      "displayName": "aikido",
-      "mediaType": "application/vnd.anthropic.claude-plugin+json",
-      "url": "https://github.com/AikidoSec/aikido-claude-plugin.git",
-      "description": "Aikido Security scanning — SAST, secrets, and IaC vulnerability detection.",
-      "tags": ["security"],
-      "publisher": {
-        "identifier": "did:web:aikido.dev",
-        "displayName": "Aikido Security"
-      },
-      "trustManifest": {
-        "identity": "urn:claude-plugin:aikido:security",
-        "provenance": [
-          {
-            "relation": "publishedFrom",
-            "sourceId": "https://github.com/AikidoSec/aikido-claude-plugin",
-            "sourceDigest": "sha1:d7fa8b8e192680d9a26c1a5dcaead7cf5cdb7139"
-          }
-        ]
-      }
-    }
-  ]
-}
-```
-
-## Plugin Packages as Nested Catalogs
-
-A plugin that contains multiple components (MCP servers, skills,
-commands, agents) naturally maps to a nested AI Catalog. This
-mirrors the plugin directory structure where a single plugin
-contains multiple artifact types:
-
-```json
-{
-  "identifier": "urn:claude-plugin:anthropic:example-plugin",
-  "displayName": "example-plugin",
-  "mediaType": "application/ai-catalog+json",
-  "description": "Comprehensive plugin with commands, agents, skills, and MCP servers",
-  "tags": ["development"],
-  "publisher": {
-    "identifier": "did:web:anthropic.com",
-    "displayName": "Anthropic"
-  },
-  "data": {
-      "specVersion": "1.0",
-    "entries": [
-      {
-        "identifier": "urn:claude-plugin:anthropic:example-plugin:mcp",
-        "displayName": "Example Plugin MCP Server",
-        "mediaType": "application/mcp-server-card+json",
-        "url": "https://github.com/anthropics/claude-plugins-official/blob/main/plugins/example-plugin/server-card.json"
-      },
-      {
-        "identifier": "urn:claude-plugin:anthropic:example-plugin:skills",
-        "displayName": "Example Plugin Skills",
-        "mediaType": "application/agentskill+zip",
-        "url": "https://github.com/anthropics/claude-plugins-official/tree/main/plugins/example-plugin/skills.zip"
-      }
-    ]
-  }
-}
-```
-
-## What AI Catalog Adds to the Marketplace
-
-The `marketplace.json` format is a lightweight directory focused on
-listing available plugins. AI Catalog extends this with:
-
-1. **Trust and identity**: The marketplace has no signing, attestation,
-   or publisher verification. Trust Manifests provide verifiable
-   publisher identity and compliance metadata.
-
-2. **Source integrity**: The marketplace includes optional `sha` fields
-   on source references. AI Catalog formalizes this as provenance links
-   with typed relations and cryptographic digests.
-
-3. **Cross-ecosystem discovery**: Plugins become discoverable alongside
-   MCP servers, A2A agents, and other artifacts through the standard
-   `/.well-known/ai-catalog.json` convention — not only within Claude
-   Code's `/plugin` system.
-
-4. **Media type identification**: The marketplace does not type its
-   plugins. AI Catalog assigns `application/vnd.anthropic.claude-plugin+json`
-   enabling clients to filter and route by artifact type.
-
-5. **Composability**: Plugin packages that combine skills, MCP servers,
-   and commands can be represented as nested catalogs, making the
-   internal structure of a plugin package explicit and independently
-   addressable.
-
-6. **Decentralized publishing**: Any domain can publish Claude Code
-   plugins via AI Catalog without submitting to the centralized
-   marketplace repository.
 
 # Acknowledgments
 

@@ -43,7 +43,7 @@ class SpaceListPage:
 
 def parse_next_cursor_from_link_header(link_header: str | None) -> str | None:
     """Extract only the opaque `cursor` query parameter from a Hub Link rel="next" header."""
-    if not link_header:
+    if link_header is None or not link_header:
         return None
     match = _LINK_NEXT_RE.search(link_header)
     if match is None:
@@ -51,7 +51,7 @@ def parse_next_cursor_from_link_header(link_header: str | None) -> str | None:
     next_url = match.group(1).strip()
     query = parse_qs(urlsplit(next_url).query)
     cursors = query.get("cursor")
-    if not cursors or not cursors[0]:
+    if cursors is None or not cursors or not cursors[0]:
         return None
     return cursors[0]
 
@@ -100,7 +100,7 @@ class HfSemanticSpaceSearcher:
         include_non_running: bool = False,
         token: bool | str | None = None,
         agents: bool = True,
-    ) -> Iterable[SpaceSearchResult]:
+    ) -> list[SpaceSearchResult]:
         params: dict[str, object] = {"q": query}
         if filter is not None:
             params["filter"] = filter
@@ -187,7 +187,7 @@ def _spaces_list_params(
         ("sort", sort),
         ("direction", str(direction) if direction is not None else None),
     )
-    params.extend((key, val) for key, val in optional_fields if val)
+    params.extend((key, val) for key, val in optional_fields if val is not None and val)
     if isinstance(filter, str):
         params.append(("filter", filter))
     elif filter is not None:

@@ -104,7 +104,7 @@ def install_ard_error_handlers(app: FastAPI) -> None:
         _request: Request,
         exc: StarletteHTTPException,
     ) -> JSONResponse:
-        message = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+        message = str(exc.detail)
         return error_response(exc.status_code, message)
 
     @app.exception_handler(Exception)

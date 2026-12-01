@@ -411,7 +411,9 @@ def open_guarded_url(request: UrlRequest, *, timeout: float) -> Any:
 
 
 def read_bounded_bytes(response: Any, max_bytes: int = MAX_RESPONSE_BYTES) -> bytes:
-    body: bytes = response.read(max_bytes + 1)
+    body = response.read(max_bytes + 1)
+    if not isinstance(body, bytes):
+        raise TypeError(f"expected bytes from response.read(), got {type(body).__name__}")
     if len(body) > max_bytes:
         raise ValueError(f"response exceeds {max_bytes} bytes")
     return body

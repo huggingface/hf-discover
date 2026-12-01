@@ -55,7 +55,8 @@ def extract_urn_air_publisher(identifier: str) -> str | None:
     match = URN_AIR_SCHEMA_RE.fullmatch(identifier)
     if match is None:
         return None
-    return match.group("publisher")
+    publisher = match.group("publisher")
+    return publisher if isinstance(publisher, str) else None
 
 
 _MIN_URN_AIR_PARTS = 4
@@ -108,7 +109,7 @@ def extract_trust_domain(identity: str) -> str | None:
     lower = raw.lower()
     if lower.startswith(("spiffe://", "https://")):
         parsed = urlparse(raw)
-        return parsed.hostname.lower() if parsed.hostname else None
+        return parsed.hostname.lower() if parsed.hostname is not None and parsed.hostname else None
     if lower.startswith("did:web:"):
         return _extract_did_web_domain(raw)
     if (

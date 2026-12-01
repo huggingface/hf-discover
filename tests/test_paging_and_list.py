@@ -282,7 +282,9 @@ def test_http_search_pages_through_full_merged_set_without_duplicates_or_gaps() 
             else ("referrals" not in payload)
         )
         collected_ids.extend(item["identifier"] for item in payload["results"])
-        token = payload.get("pageToken")
+        raw_token = payload.get("pageToken")
+        assert raw_token is None or isinstance(raw_token, str)
+        token = raw_token
         if token is None:
             break
 
@@ -414,7 +416,9 @@ def test_get_agents_cursor_paging_running_filter_and_no_raw_urls() -> None:
         body = resp.json()
         assert len(body["items"]) <= 2
         all_ids.extend(item["identifier"] for item in body["items"])
-        next_token = body.get("pageToken")
+        raw_token = body.get("pageToken")
+        assert raw_token is None or isinstance(raw_token, str)
+        next_token = raw_token
         if next_token is None:
             break
         # Must never expose raw upstream URLs in pageToken

@@ -53,11 +53,11 @@ def _string(hit: dict[str, Any], key: str) -> str | None:
 
 def _distribution_index_path() -> str | None:
     configured = os.environ.get("DISCOVER_SKILLS_DISTRIBUTION_INDEX")
-    if configured:
+    if configured is not None and configured:
         return configured
 
     directory = os.environ.get("DISCOVER_SKILLS_DISTRIBUTION_DIR")
-    if directory:
+    if directory is not None and directory:
         return str(Path(directory) / "index.json")
 
     return None
@@ -65,7 +65,7 @@ def _distribution_index_path() -> str | None:
 
 def _distribution_base_url() -> str:
     configured = os.environ.get("DISCOVER_SKILLS_DISTRIBUTION_BASE_URL")
-    if not configured:
+    if configured is None or not configured:
         return DEFAULT_DISTRIBUTION_BASE_URL
     return _bucket_uri_to_resolve_url(configured)
 
@@ -145,7 +145,7 @@ def _skill_key(hit: dict[str, Any]) -> str | None:
     path = _string(hit, "path")
     path_key = _skill_directory_path(path) if path is not None else ""
     key = _string(hit, "skill") or path_key or _string(hit, "skill_name")
-    if not key:
+    if key is None or not key:
         return None
     segments = [segment for segment in key.strip("/").split("/") if segment]
     return "/".join(segments) if segments else None
