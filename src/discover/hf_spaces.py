@@ -6,25 +6,94 @@ import re
 from typing import TYPE_CHECKING, Literal, Protocol
 from urllib.parse import quote
 
-from discover.hf_search import HfSemanticSpaceSearcher
-from discover.models import SearchResult
+from discover.hf_search import HfSemanticSpaceSearcher, SpaceListPage
+from discover.models import CatalogEntry, SearchResult
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-AI_SKILL_MEDIA_TYPE = "application/ai-skill"
-MCP_SERVER_MEDIA_TYPE = "application/mcp-server-card+json"
-LEGACY_MCP_SERVER_MEDIA_TYPE = "application/mcp-server+json"
-MCP_SERVER_SCHEMA_URL = (
-    "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"
+AGENT_SKILLS_MD_MEDIA_TYPE = "application/agent-skills+md"
+AGENT_SKILLS_ZIP_MEDIA_TYPE = "application/agent-skills+zip"
+AGENT_SKILLS_GZIP_MEDIA_TYPE = "application/agent-skills+gzip"
+AGENT_SKILLS_JSON_MEDIA_TYPE = "application/agent-skills+json"
+AGENT_SKILLS_MARKDOWN_PROFILE_MEDIA_TYPE = 'text/markdown; profile="urn:air:agent-skills"'
+AGENT_SKILLS_MEDIA_TYPES: tuple[str, ...] = (
+    AGENT_SKILLS_MD_MEDIA_TYPE,
+    AGENT_SKILLS_ZIP_MEDIA_TYPE,
+    AGENT_SKILLS_GZIP_MEDIA_TYPE,
+    AGENT_SKILLS_JSON_MEDIA_TYPE,
+    AGENT_SKILLS_MARKDOWN_PROFILE_MEDIA_TYPE,
 )
+MCP_SERVER_MEDIA_TYPE = "application/mcp-server-card+json"
+MCP_SERVER_SCHEMA_URL = "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
 HF_SPACE_MEDIA_TYPE = "application/vnd.huggingface.space+json"
-HF_SOURCE = "https://huggingface.co"
+SERVER_CARD_MAX_TEXT_LENGTH = 100
 SPACES_URL_PREFIX = "https://huggingface-hf-discover.hf.space"
+HF_SOURCE = f"{SPACES_URL_PREFIX}/search"
 DEFAULT_BASE_URL = SPACES_URL_PREFIX
 MCP_SERVER_TAG = "mcp-server"
 
 SpaceResultKind = Literal["all", "skill", "space", "mcp"]
+KIND_MEDIA_TYPES: dict[str, tuple[str, ...]] = {
+    "skill": AGENT_SKILLS_MEDIA_TYPES,
+    "mcp": (MCP_SERVER_MEDIA_TYPE,),
+    "space": (HF_SPACE_MEDIA_TYPE,),
+}
+
+
+def filter_for_kind(kind: SpaceResultKind) -> dict[str, list[str]]:
+    if kind == "all":
+        return {}
+    return {"type": list(KIND_MEDIA_TYPES[kind])}
+
+
+def _parse_q_value(params: list[str]) -> float:
+    for param in params:
+        if param.lower().startswith("q="):
+            try:
+                q = float(param[2:].strip())
+            except ValueError:
+                return 0.0
+            return q if 0.0 <= q <= 1.0 else 0.0
+    return 1.0
+
+
+def _range_specificity(media_range: str, media_type: str) -> int:
+    if media_range == media_type:
+        return 2
+    if media_range == f"{media_type.split('/', 1)[0]}/*":
+        return 1
+    if media_range == "*/*":
+        return 0
+    return -1
+
+
+def _accept_quality(accept: str, media_type: str) -> float:
+    best_spec = -1
+    best_q = -1.0
+    for raw_item in accept.split(","):
+        parts = [part.strip() for part in raw_item.split(";") if part.strip()]
+        if not parts:
+            continue
+        spec = _range_specificity(parts[0].lower(), media_type)
+        if spec < 0:
+            continue
+        q = _parse_q_value(parts[1:])
+        if spec > best_spec or (spec == best_spec and q > best_q):
+            best_spec, best_q = spec, q
+    return best_q
+
+
+def negotiate_skill_media_type(accept: str | None) -> str | None:
+    if not accept or not accept.strip():
+        return f"{AGENT_SKILLS_MD_MEDIA_TYPE}; charset=utf-8"
+    skill_q = _accept_quality(accept, AGENT_SKILLS_MD_MEDIA_TYPE)
+    md_q = _accept_quality(accept, "text/markdown")
+    if skill_q <= 0.0 and md_q <= 0.0:
+        return None
+    if md_q > skill_q:
+        return "text/markdown; charset=utf-8"
+    return f"{AGENT_SKILLS_MD_MEDIA_TYPE}; charset=utf-8"
 
 
 class SpaceRuntimeLike(Protocol):
@@ -92,6 +161,21 @@ class SpaceSearcher(Protocol):
     ) -> Iterable[SpaceSearchResultLike]: ...
 
 
+class SpaceLister(Protocol):
+    def list_spaces(
+        self,
+        *,
+        limit: int = 20,
+        cursor: str | None = None,
+        search: str | None = None,
+        author: str | None = None,
+        filter: str | Iterable[str] | None = None,
+        sort: str | None = None,
+        direction: int | None = None,
+        token: bool | str | None = None,
+    ) -> SpaceListPage: ...
+
+
 def hf_space_url(space_id: str) -> str:
     return f"https://huggingface.co/spaces/{space_id}"
 
@@ -111,15 +195,15 @@ def hf_space_mcp_url(space_id: str, *, app_url: str | None = None) -> str:
 
 
 def hf_space_identifier(space_id: str) -> str:
-    return f"urn:air:huggingface.co:space:{space_id.replace('/', ':')}"
+    return f"urn:air:huggingface.co:spaces/{space_id}:space"
 
 
 def hf_space_skill_identifier(space_id: str) -> str:
-    return f"urn:air:huggingface.co:skill:space:{space_id.replace('/', ':')}"
+    return f"urn:air:huggingface.co:spaces/{space_id}:skill"
 
 
 def hf_space_mcp_identifier(space_id: str) -> str:
-    return f"urn:air:huggingface.co:mcp:space:{space_id.replace('/', ':')}"
+    return f"urn:air:huggingface.co:spaces/{space_id}:mcp"
 
 
 def split_space_id(space_id: str) -> tuple[str, str]:
@@ -131,7 +215,7 @@ def split_space_id(space_id: str) -> tuple[str, str]:
 
 def skill_name_for_space(space_id: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", space_id.lower()).strip("-")
-    return f"hf-space-{slug}" or "hf-space"
+    return f"hf-space-{slug}"
 
 
 def skill_url_for_space(space_id: str, *, base_url: str = DEFAULT_BASE_URL) -> str:
@@ -211,8 +295,13 @@ def _space_app_url(space: SpaceSearchResultLike) -> str:
     return hf_space_app_url(space.id)
 
 
+def _space_optional_timestamp(space: SpaceSearchResultLike, attr: str) -> str | None:
+    value = getattr(space, attr, None)
+    return value if isinstance(value, str) and value.strip() else None
+
+
 def _space_metadata(space: SpaceSearchResultLike) -> dict[str, object]:
-    return {
+    meta: dict[str, object] = {
         "spaceId": space.id,
         "author": space.author,
         "emoji": space.emoji,
@@ -226,9 +315,17 @@ def _space_metadata(space: SpaceSearchResultLike) -> dict[str, object]:
         "runtimeStage": _runtime_stage(space),
         "trendingScore": space.trending_score,
     }
+    created_at = _space_optional_timestamp(space, "created_at")
+    if created_at is not None:
+        meta["createdAt"] = created_at
+    return meta
 
 
-def space_to_space_result(space: SpaceSearchResultLike) -> SearchResult:
+def space_to_space_result(
+    space: SpaceSearchResultLike,
+    *,
+    base_url: str = DEFAULT_BASE_URL,
+) -> SearchResult:
     return SearchResult(
         identifier=hf_space_identifier(space.id),
         displayName=space.title or space.id,
@@ -236,9 +333,10 @@ def space_to_space_result(space: SpaceSearchResultLike) -> SearchResult:
         data=_space_metadata(space),
         description=space.ai_short_description,
         tags=_space_tags(space),
+        updatedAt=_space_optional_timestamp(space, "updated_at"),
         metadata={"sourceType": "huggingface-space"},
         score=_score(space),
-        source=HF_SOURCE,
+        source=f"{base_url.rstrip('/')}/search",
     )
 
 
@@ -250,16 +348,17 @@ def space_to_skill_result(
     return SearchResult(
         identifier=hf_space_skill_identifier(space.id),
         displayName=space.title or space.id,
-        type=AI_SKILL_MEDIA_TYPE,
+        type=AGENT_SKILLS_MD_MEDIA_TYPE,
         url=skill_url_for_space(space.id, base_url=base_url),
         description=space.ai_short_description,
         tags=_space_tags(space),
+        updatedAt=_space_optional_timestamp(space, "updated_at"),
         metadata={
             "sourceType": "huggingface-space",
             **_space_metadata(space),
         },
         score=_score(space),
-        source=HF_SOURCE,
+        source=f"{base_url.rstrip('/')}/search",
     )
 
 
@@ -275,13 +374,14 @@ def space_to_mcp_result(
         url=mcp_server_json_url_for_space(space.id, base_url=base_url),
         description=space.ai_short_description,
         tags=_space_tags(space),
+        updatedAt=_space_optional_timestamp(space, "updated_at"),
         metadata={
             "sourceType": "huggingface-space",
             **_space_metadata(space),
             "mcpUrl": hf_space_mcp_url(space.id, app_url=_space_app_url(space)),
         },
         score=_score(space),
-        source=HF_SOURCE,
+        source=f"{base_url.rstrip('/')}/search",
     )
 
 
@@ -292,7 +392,7 @@ def space_to_search_result(
     base_url: str = DEFAULT_BASE_URL,
 ) -> SearchResult:
     if kind == "space":
-        return space_to_space_result(space)
+        return space_to_space_result(space, base_url=base_url)
     if kind == "mcp":
         return space_to_mcp_result(space, base_url=base_url)
     return space_to_skill_result(space, base_url=base_url)
@@ -306,6 +406,10 @@ def _filters_for_kind(filters: list[str] | None, kind: SpaceResultKind) -> list[
     if MCP_SERVER_TAG in filters:
         return filters
     return [*filters, MCP_SERVER_TAG]
+
+
+def is_running_space(space: SpaceSearchResultLike) -> bool:
+    return _is_running_space(space)
 
 
 def _results_for_space(
@@ -322,6 +426,25 @@ def _results_for_space(
     if kind == "mcp" and not is_mcp_space(space):
         return []
     return [space_to_search_result(space, kind=kind, base_url=base_url)]
+
+
+def search_result_to_catalog_entry(result: SearchResult) -> CatalogEntry:
+    """Convert a SearchResult to a CatalogEntry (stripping score and source)."""
+    data = result.model_dump(by_alias=True, exclude={"score", "source"})
+    return CatalogEntry.model_validate(data)
+
+
+def catalog_entries_for_space(
+    space: SpaceSearchResultLike,
+    *,
+    kind: SpaceResultKind,
+    base_url: str,
+) -> list[CatalogEntry]:
+    """Generate ARD CatalogEntry items for a Space using the same converters as search."""
+    return [
+        search_result_to_catalog_entry(item)
+        for item in _results_for_space(space, kind=kind, base_url=base_url)
+    ]
 
 
 def search_hf_spaces(
@@ -392,36 +515,61 @@ Use this skill when the user wants to use the Hugging Face Space `{space_id}`.
 """
 
 
-def _space_card_data(space: object) -> dict[str, object]:
-    card_data = getattr(space, "card_data", None)
-    if isinstance(card_data, dict):
-        return card_data
-    card_data = getattr(space, "cardData", None)
-    return card_data if isinstance(card_data, dict) else {}
+class SpaceCardLike(SpaceSearchResultLike, Protocol):
+    @property
+    def card_data(self) -> dict[str, object]: ...
 
 
-def _card_string(card_data: dict[str, object], key: str) -> str | None:
-    value = card_data.get(key)
-    return value.strip() if isinstance(value, str) and value.strip() else None
+def _non_empty_text(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = " ".join(value.split())
+    return cleaned or None
 
 
-def _server_json_description(space: SpaceSearchResultLike, card_data: dict[str, object]) -> str:
+def _server_json_description(space: SpaceCardLike) -> str:
     return (
-        space.ai_short_description
-        or _card_string(card_data, "short_description")
+        _non_empty_text(space.ai_short_description)
+        or _non_empty_text(space.card_data.get("short_description"))
         or f"MCP server exposed by the Hugging Face Space {space.id}."
     )
 
 
-def build_space_mcp_server_json(space: SpaceSearchResultLike) -> dict[str, object]:
-    card_data = _space_card_data(space)
+def truncate_server_card_text(value: str) -> str:
+    cleaned = " ".join(value.split())
+    if len(cleaned) <= SERVER_CARD_MAX_TEXT_LENGTH:
+        return cleaned
+    return f"{cleaned[: SERVER_CARD_MAX_TEXT_LENGTH - 1].rstrip()}…"
+
+
+def build_space_mcp_server_json(space: SpaceCardLike) -> dict[str, object]:
+    card_data = space.card_data
     app_url = _space_app_url(space)
-    title = _card_string(card_data, "title") or space.title or f"{space.id} MCP Server"
-    payload: dict[str, object] = {
+    title = (
+        _non_empty_text(card_data.get("title"))
+        or _non_empty_text(space.title)
+        or f"{space.id} MCP Server"
+    )
+    space_meta: dict[str, object] = {
+        "source": "huggingface-space",
+        "spaceId": space.id,
+        "hubUrl": hf_space_url(space.id),
+        "appUrl": app_url,
+        "sdk": space.sdk,
+        "tags": space.tags or [],
+        "runtimeStage": _runtime_stage(space),
+    }
+    license_name = _non_empty_text(card_data.get("license"))
+    sdk_version = _non_empty_text(card_data.get("sdk_version"))
+    if license_name is not None:
+        space_meta["license"] = license_name
+    if sdk_version is not None:
+        space_meta["sdkVersion"] = sdk_version
+    return {
         "$schema": MCP_SERVER_SCHEMA_URL,
-        "name": skill_name_for_space(space.id),
-        "title": title,
-        "description": _server_json_description(space, card_data),
+        "name": f"huggingface.co/{skill_name_for_space(space.id)}",
+        "title": truncate_server_card_text(title),
+        "description": truncate_server_card_text(_server_json_description(space)),
         "version": "1.0.0",
         "remotes": [
             {
@@ -430,22 +578,5 @@ def build_space_mcp_server_json(space: SpaceSearchResultLike) -> dict[str, objec
             }
         ],
         "websiteUrl": hf_space_url(space.id),
-        "_meta": {
-            "source": "huggingface-space",
-            "spaceId": space.id,
-            "hubUrl": hf_space_url(space.id),
-            "appUrl": app_url,
-            "sdk": space.sdk,
-            "tags": space.tags or [],
-            "runtimeStage": _runtime_stage(space),
-        },
+        "_meta": {"huggingface.co/space": space_meta},
     }
-    license_name = _card_string(card_data, "license")
-    sdk_version = _card_string(card_data, "sdk_version")
-    meta = payload["_meta"]
-    if isinstance(meta, dict):
-        if license_name is not None:
-            meta["license"] = license_name
-        if sdk_version is not None:
-            meta["sdkVersion"] = sdk_version
-    return payload

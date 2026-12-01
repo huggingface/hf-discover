@@ -1,16 +1,20 @@
 from __future__ import annotations
 
+import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from importlib.metadata import entry_points, version
 from inspect import signature
+from threading import Thread
 from typing import Any, cast
 
 import typer
 from pydantic import ValidationError
 from typer.main import get_command
 from typer.testing import CliRunner
+from typing_extensions import override
 
 from discover import cli, server
-from discover.models import SearchResponse
+from discover.models import RemoteSearchResponse
 
 app = cli.app
 
@@ -99,7 +103,7 @@ def test_mcp_server_json_helper_fetches_space_and_builds_descriptor() -> None:
     )
 
     assert fetch_space.calls == [("alice/mcp", token)]
-    assert payload["name"] == "hf-space-alice-mcp"
+    assert payload["name"] == "huggingface.co/hf-space-alice-mcp"
     assert payload["description"] == "Alice MCP tools."
     assert payload["remotes"] == [
         {"type": "streamable-http", "url": "https://alice-mcp.hf.space/gradio_api/mcp/"}
@@ -119,43 +123,63 @@ def test_mcp_server_json_helper_rejects_non_mcp_spaces() -> None:
     assert "not tagged as an MCP server" in message
 
 
-def test_registry_response_error_message_explains_missing_v5_type_field() -> None:
-    try:
-        SearchResponse.model_validate(
-            {
-                "results": [
-                    {
-                        "identifier": "urn:air:example.com:skill",
-                        "displayName": "Example Skill",
-                        "url": "https://example.com/SKILL.md",
-                        "score": 91,
-                        "source": "https://example.com",
-                    }
-                ]
-            }
-        )
-    except ValidationError as exc:
-        message = cli._registry_response_error_message(exc)
-    else:
-        raise AssertionError("expected malformed SearchResponse to fail validation")
+class _PartialRegistryHandler(BaseHTTPRequestHandler):
+    def do_POST(self) -> None:
+        length = int(self.headers["Content-Length"])
+        _ = self.rfile.read(length)
+        payload = {
+            "results": [
+                {
+                    "identifier": "urn:air:example.com:weather/forecast:mcp",
+                    "score": 92,
+                    "source": f"http://{self.headers['Host']}/search",
+                }
+            ]
+        }
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(payload).encode("utf-8"))
 
-    assert "not an ARD v0.5 SearchResponse" in message
-    assert "results.0.type" in message
-    assert "include `type` media types" in message
-    assert "older pre-v0.5 schema" in message
+    @override
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+def test_cli_search_registry_url_accepts_partial_ard_results_in_table_and_json() -> None:
+    httpd = HTTPServer(("127.0.0.1", 0), _PartialRegistryHandler)
+    Thread(target=httpd.serve_forever, daemon=True).start()
+    base_url = f"http://127.0.0.1:{httpd.server_port}"
+    try:
+        table_run = CliRunner().invoke(
+            app,
+            ["search", "--registry-url", base_url, "weather"],
+            terminal_width=200,
+        )
+        json_run = CliRunner().invoke(
+            app,
+            ["search", "--registry-url", base_url, "weather", "--json"],
+            terminal_width=200,
+        )
+    finally:
+        httpd.shutdown()
+
+    assert table_run.exit_code == 0
+    assert "weather/forecast" in table_run.output
+    assert "urn:air:example.com:weather/forecast:mcp" not in table_run.output
+    assert json_run.exit_code == 0
+    parsed = json.loads(json_run.output)
+    assert parsed["results"][0]["identifier"] == "urn:air:example.com:weather/forecast:mcp"
 
 
 def test_registry_response_error_message_summarizes_many_missing_fields() -> None:
     try:
-        SearchResponse.model_validate(
+        RemoteSearchResponse.model_validate(
             {
                 "results": [
                     {
-                        "identifier": f"urn:air:example.com:skill:{index}",
                         "displayName": f"Example Skill {index}",
-                        "url": f"https://example.com/{index}/SKILL.md",
                         "score": 91,
-                        "source": "https://example.com",
                     }
                     for index in range(6)
                 ]
@@ -166,7 +190,56 @@ def test_registry_response_error_message_summarizes_many_missing_fields() -> Non
     else:
         raise AssertionError("expected malformed SearchResponse to fail validation")
 
-    assert "results.0.type" in message
-    assert "results.4.type" in message
-    assert "results.5.type" not in message
+    assert "not an ARD v0.91 SearchResponse" in message
+    assert "results.0.identifier" in message
+    assert "results.4.identifier" in message
+    assert "results.5.identifier" not in message
     assert "(6 total)" in message
+
+
+def test_cli_registry_search_strips_authorization_on_cross_origin_redirect() -> None:
+    seen_auth: list[str | None] = []
+
+    class TargetHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen_auth.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"results":[]}')
+
+        @override
+        def log_message(self, format: str, *args: object) -> None:
+            del format, args
+
+    target = HTTPServer(("127.0.0.1", 0), TargetHandler)
+    target_port = target.server_address[1]
+    Thread(target=target.serve_forever, daemon=True).start()
+
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{target_port}/search")
+            self.end_headers()
+
+        @override
+        def log_message(self, format: str, *args: object) -> None:
+            del format, args
+
+    redirector = HTTPServer(("127.0.0.1", 0), RedirectHandler)
+    redirect_port = redirector.server_address[1]
+    Thread(target=redirector.serve_forever, daemon=True).start()
+
+    try:
+        result = cli._registry_search(
+            f"http://127.0.0.1:{redirect_port}",
+            "demo",
+            limit=5,
+            token="secret-token",  # noqa: S106
+        )
+    finally:
+        redirector.shutdown()
+        target.shutdown()
+
+    assert result.response.results == []
+    assert seen_auth == [None]

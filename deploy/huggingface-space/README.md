@@ -32,7 +32,7 @@ Plain deployment sketch:
 2. `scripts/configure-space-runtime.py` creates configured writable buckets when needed,
    attaches the Meilisearch binary bucket and public `huggingface/skills` bucket as Space
    volumes, sets runtime variables including canonical `DISCOVER_PUBLIC_BASE_URL`, and
-   stores `MEILI_MASTER_KEY` as a Space secret.
+   stores `MEILI_MASTER_KEY` and `DISCOVER_PAGE_TOKEN_SECRET` as Space secrets.
 3. `start-discover.sh` copies the mounted Meilisearch binary locally, verifies its
    checksum from the mounted manifest, starts Meilisearch on `127.0.0.1:7700`, loads the
    mounted `index/latest/hf-skills.ndjson` artifact into `hf_skills`, then starts the ARD
@@ -60,13 +60,16 @@ Expected runtime variables:
   referrals, generated skill URLs, and generated MCP `server.json` URLs; configured as
   `https://huggingface-hf-discover.hf.space` for the hosted Space
 - `MEILI_MASTER_KEY`, configured as a Space secret
+- `DISCOVER_PAGE_TOKEN_SECRET`, configured as a Space secret; HMAC key that signs search/list
+  `pageToken`s so they stay valid across restarts and replicas (random per-process key if unset)
 
 Useful endpoints:
 
 - `GET /health`
-- `GET /.well-known/ai-catalog.json` for ARD / AI Catalog discovery
+- `GET /.well-known/ard.json` (ARD v0.91) and `GET /.well-known/ai-catalog.json` (AI Catalog v0.9)
 - `POST /search` for combined indexed Hugging Face Skills and Hugging Face Spaces
 - `POST /registries/huggingface/spaces/search` for targeted Hugging Face Spaces search
+- `GET /agents` (ARD List) for cursor-paged browsing of Hugging Face Spaces
 - `GET /docs`
 - `GET /skills/huggingface/{owner}/{space}/SKILL.md`
 - `GET /spaces/huggingface/{owner}/{space}/agents.md`

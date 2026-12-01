@@ -19,6 +19,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SETTINGS = ROOT / "hf-discover.toml"
+SECRET_PREFIXES = ("MEILI_MASTER_KEY=", "DISCOVER_PAGE_TOKEN_SECRET=")
 
 
 def load_settings(path: Path) -> dict[str, Any]:
@@ -47,7 +48,7 @@ def should_create_bucket(bucket: str) -> bool:
 
 def run(command: list[str]) -> None:
     redacted = [
-        "MEILI_MASTER_KEY=<redacted>" if arg.startswith("MEILI_MASTER_KEY=") else arg
+        f"{arg.split('=', 1)[0]}=<redacted>" if arg.startswith(SECRET_PREFIXES) else arg
         for arg in command
     ]
     print("+", " ".join(redacted))
@@ -62,11 +63,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--skills-index-bucket")
     parser.add_argument("--meilisearch-version")
     parser.add_argument("--platform")
-    parser.add_argument("--set-secret", action="store_true", help="Set MEILI_MASTER_KEY secret")
+    parser.add_argument(
+        "--set-secret",
+        action="store_true",
+        help="Set MEILI_MASTER_KEY and DISCOVER_PAGE_TOKEN_SECRET Space secrets",
+    )
     parser.add_argument(
         "--generate-secret",
         action="store_true",
-        help="Generate MEILI_MASTER_KEY if the local environment variable is absent",
+        help="Generate secrets whose local environment variables are absent",
     )
     return parser.parse_args()
 
@@ -143,12 +148,13 @@ def main() -> None:
     )
 
     if args.set_secret:
-        key = os.environ.get("MEILI_MASTER_KEY")
-        if not key and args.generate_secret:
-            key = secrets.token_urlsafe(32)
-        if not key:
-            raise SystemExit("Set MEILI_MASTER_KEY locally or pass --generate-secret.")
-        run(["uvx", "hf", "spaces", "secrets", "add", space_id, "-s", f"MEILI_MASTER_KEY={key}"])
+        for name in ("MEILI_MASTER_KEY", "DISCOVER_PAGE_TOKEN_SECRET"):
+            key = os.environ.get(name)
+            if not key and args.generate_secret:
+                key = secrets.token_urlsafe(32)
+            if not key:
+                raise SystemExit(f"Set {name} locally or pass --generate-secret.")
+            run(["uvx", "hf", "spaces", "secrets", "add", space_id, "-s", f"{name}={key}"])
 
 
 if __name__ == "__main__":

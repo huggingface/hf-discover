@@ -121,7 +121,7 @@ wheels = [
 
 [[package]]
 name = "hf-discover"
-version = "1.3.7"
+version = "2.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },

@@ -18,11 +18,15 @@ from discover.hf_skills import _bucket_uri_to_resolve_url, _search_result_from_h
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+from discover.filters import ARD_CONTEXT_URL
 from discover.hf_spaces import (
-    AI_SKILL_MEDIA_TYPE,
+    AGENT_SKILLS_GZIP_MEDIA_TYPE,
+    AGENT_SKILLS_MD_MEDIA_TYPE,
+    AGENT_SKILLS_MEDIA_TYPES,
+    AGENT_SKILLS_ZIP_MEDIA_TYPE,
     HF_SPACE_MEDIA_TYPE,
-    LEGACY_MCP_SERVER_MEDIA_TYPE,
     MCP_SERVER_MEDIA_TYPE,
+    MCP_SERVER_SCHEMA_URL,
     SPACES_URL_PREFIX,
     SpaceResultKind,
     SpaceSearcher,
@@ -46,7 +50,7 @@ from discover.server import (
 )
 
 SEARCH_BODY = {
-    "query": {"text": "image editing", "filter": {"type": ["application/ai-skill"]}},
+    "query": {"text": "image editing", "filter": {"type": list(AGENT_SKILLS_MEDIA_TYPES)}},
     "pageSize": 5,
 }
 SEARCH_RESPONSE = b"""[
@@ -107,9 +111,9 @@ class RegistrySearchHandler(BaseHTTPRequestHandler):
         response = {
             "results": [
                 {
-                    "identifier": "urn:air:example.com:skill:image",
+                    "identifier": "urn:air:example.com:image:skill",
                     "displayName": "Image Skill",
-                    "type": "application/ai-skill",
+                    "type": AGENT_SKILLS_MD_MEDIA_TYPE,
                     "url": "https://example.com/SKILL.md",
                     "description": "Edit images.",
                     "score": 42,
@@ -232,7 +236,7 @@ class RecordingSearch:
     ) -> list[SearchResult]:
         self.tokens.append(token)
         self.queries.append((query, limit, kind, base_url))
-        media_type = MCP_SERVER_MEDIA_TYPE if kind == "mcp" else AI_SKILL_MEDIA_TYPE
+        media_type = MCP_SERVER_MEDIA_TYPE if kind == "mcp" else AGENT_SKILLS_MD_MEDIA_TYPE
         url = (
             f"{base_url}/mcp/huggingface/alice/image-tool/server.json"
             if kind == "mcp"
@@ -240,7 +244,7 @@ class RecordingSearch:
         )
         return [
             SearchResult(
-                identifier="urn:air:huggingface.co:skill:space:alice:image-tool",
+                identifier="urn:air:huggingface.co:spaces/alice/image-tool:skill",
                 displayName="Image Tool",
                 type=media_type,
                 url=url,
@@ -260,9 +264,9 @@ class RecordingSkillsSearch:
         self.queries.append((query, limit))
         return [
             SearchResult(
-                identifier="urn:air:github.com:huggingface:skills:hf-cli",
+                identifier="urn:air:github.com:huggingface/skills/hf-cli:skill",
                 displayName="hf-cli",
-                type=AI_SKILL_MEDIA_TYPE,
+                type=AGENT_SKILLS_MD_MEDIA_TYPE,
                 url="https://github.com/huggingface/skills/blob/main/skills/hf-cli/SKILL.md",
                 description="Use the Hugging Face CLI.",
                 score=98,
@@ -327,13 +331,13 @@ def test_space_to_search_result_defaults_to_skill_wrapper() -> None:
     space = Space(id="alice/cool.space", tags=["image-to-image"], runtime=Runtime(stage="RUNNING"))
     result = space_to_search_result(cast("SpaceSearchResultLike", space))
 
-    assert result.identifier == "urn:air:huggingface.co:skill:space:alice:cool.space"
+    assert result.identifier == "urn:air:huggingface.co:spaces/alice/cool.space:skill"
     assert result.displayName == "Image Tool"
-    assert result.type == AI_SKILL_MEDIA_TYPE
+    assert result.type == AGENT_SKILLS_MD_MEDIA_TYPE
     assert result.url == (f"{SPACES_URL_PREFIX}/skills/huggingface/alice/cool.space/SKILL.md")
     assert result.description == "Generate and edit images."
     assert result.score == 91
-    assert result.source == "https://huggingface.co"
+    assert result.source == f"{SPACES_URL_PREFIX}/search"
     assert result.metadata["spaceId"] == "alice/cool.space"
     assert result.metadata["runtimeStage"] == "RUNNING"
     assert (
@@ -362,7 +366,7 @@ def test_space_to_search_result_can_return_generic_space_descriptor() -> None:
     space = Space(id="alice/cool.space")
     result = space_to_search_result(cast("SpaceSearchResultLike", space), kind="space")
 
-    assert result.identifier == "urn:air:huggingface.co:space:alice:cool.space"
+    assert result.identifier == "urn:air:huggingface.co:spaces/alice/cool.space:space"
     assert result.type == HF_SPACE_MEDIA_TYPE
     assert result.url is None
     assert result.data is not None
@@ -421,9 +425,11 @@ def test_mcp_server_json_url_for_space_points_at_discover_materializer() -> None
 def test_build_space_mcp_server_json_uses_space_info_and_remote_endpoint() -> None:
     payload = build_space_mcp_server_json(space_info())
 
-    assert payload["name"] == "hf-space-mcp-tools-flux-1-kontext-dev"
+    assert payload["$schema"] == MCP_SERVER_SCHEMA_URL
+    assert payload["name"] == "huggingface.co/hf-space-mcp-tools-flux-1-kontext-dev"
     assert payload["title"] == "FLUX.1 Kontext"
     assert payload["description"] == "Kontext image editing on FLUX[dev]"
+    assert payload["version"] == "1.0.0"
     assert payload["websiteUrl"] == "https://huggingface.co/spaces/mcp-tools/FLUX.1-Kontext-Dev"
     assert payload["remotes"] == [
         {
@@ -431,13 +437,32 @@ def test_build_space_mcp_server_json_uses_space_info_and_remote_endpoint() -> No
             "url": "https://mcp-tools-flux-1-kontext-dev.hf.space/gradio_api/mcp/",
         }
     ]
-    meta = payload["_meta"]
-    assert isinstance(meta, dict)
-    meta = cast("dict[str, object]", meta)
-    assert meta["spaceId"] == "mcp-tools/FLUX.1-Kontext-Dev"
-    assert meta["runtimeStage"] == "RUNNING"
-    assert meta["license"] == "mit"
-    assert meta["sdkVersion"] == "5.49.1"
+    meta = cast("dict[str, object]", payload["_meta"])
+    space_meta = cast("dict[str, object]", meta["huggingface.co/space"])
+    assert space_meta["spaceId"] == "mcp-tools/FLUX.1-Kontext-Dev"
+    assert space_meta["runtimeStage"] == "RUNNING"
+    assert space_meta["license"] == "mit"
+    assert space_meta["sdkVersion"] == "5.49.1"
+
+
+def test_build_space_mcp_server_json_truncates_and_normalizes_blank_fields() -> None:
+    long_text = "word " * 40
+    info = space_info()
+    info.title = long_text
+    info.ai_short_description = long_text
+    info.card_data = {"title": long_text}
+    payload = build_space_mcp_server_json(info)
+
+    assert isinstance(payload["title"], str) and 1 <= len(payload["title"]) <= 100
+    assert isinstance(payload["description"], str) and 1 <= len(payload["description"]) <= 100
+
+    blank_info = space_info()
+    blank_info.title = "   "
+    blank_info.ai_short_description = " \t\n "
+    blank_info.card_data = {"title": "  ", "short_description": "  "}
+    blank_payload = build_space_mcp_server_json(blank_info)
+    assert blank_payload["title"] == "mcp-tools/FLUX.1-Kontext-Dev MCP Server"
+    assert isinstance(blank_payload["description"], str) and len(blank_payload["description"]) >= 1
 
 
 def test_mcp_server_json_route_fetches_space_info_and_synthesizes_descriptor() -> None:
@@ -450,9 +475,10 @@ def test_mcp_server_json_route_fetches_space_info_and_synthesizes_descriptor() -
     )
 
     assert response.status_code == 200
+    assert response.headers["content-type"].startswith(MCP_SERVER_MEDIA_TYPE)
     assert fetch_space.calls == [("mcp-tools/FLUX.1-Kontext-Dev", "hf_test-token")]
     payload = response.json()
-    assert payload["name"] == "hf-space-mcp-tools-flux-1-kontext-dev"
+    assert payload["name"] == "huggingface.co/hf-space-mcp-tools-flux-1-kontext-dev"
     assert payload["remotes"][0]["url"] == (
         "https://mcp-tools-flux-1-kontext-dev.hf.space/gradio_api/mcp/"
     )
@@ -465,7 +491,10 @@ def test_mcp_server_json_route_rejects_non_mcp_spaces() -> None:
     response = client.get("/mcp/huggingface/mcp-tools/FLUX.1-Kontext-Dev/server.json")
 
     assert response.status_code == 404
-    assert response.json()["detail"] == "Hugging Face Space is not tagged as an MCP server"
+    assert response.json() == {
+        "errorCode": "NOT_FOUND",
+        "message": "Hugging Face Space is not tagged as an MCP server",
+    }
 
 
 def test_hf_space_agents_md_url_uses_space_agents_path() -> None:
@@ -562,7 +591,10 @@ def test_search_hf_spaces_returns_skill_and_mcp_for_unfiltered_search() -> None:
         kind="all",
     )
 
-    assert [result.type for result in results] == [AI_SKILL_MEDIA_TYPE, MCP_SERVER_MEDIA_TYPE]
+    assert [result.type for result in results] == [
+        AGENT_SKILLS_MD_MEDIA_TYPE,
+        MCP_SERVER_MEDIA_TYPE,
+    ]
 
 
 def test_cli_search_response_forwards_kind_to_search_stub() -> None:
@@ -602,7 +634,7 @@ def test_cli_search_response_defaults_to_all_result_kinds() -> None:
     )
 
     assert [result.type for result in response.results] == [
-        AI_SKILL_MEDIA_TYPE,
+        AGENT_SKILLS_MD_MEDIA_TYPE,
         MCP_SERVER_MEDIA_TYPE,
     ]
 
@@ -645,7 +677,7 @@ def test_cli_registry_search_posts_ard_request_to_registry_url() -> None:
     assert RegistryRequestRecorder.path == "/search"
     assert RegistryRequestRecorder.authorization == "Bearer registry-token"
     assert RegistryRequestRecorder.body == {
-        "query": {"text": "image editing", "filter": {"type": ["application/ai-skill"]}},
+        "query": {"text": "image editing", "filter": {"type": list(AGENT_SKILLS_MEDIA_TYPES)}},
         "pageSize": 3,
     }
     assert response.results[0].displayName == "Image Skill"
@@ -681,8 +713,10 @@ def test_hf_skills_search_queries_meili_and_groups_section_hits_by_skill() -> No
         "showRankingScoreDetails": False,
     }
     assert len(results) == 1
-    assert results[0].identifier == "urn:air:github.com:huggingface:skills:hf-cli"
-    assert results[0].url == "https://github.com/huggingface/skills/tree/main/skills/hf-cli"
+    assert results[0].identifier == "urn:air:huggingface.co:skills/hf-cli:skill"
+    assert results[0].url == (
+        "https://raw.githubusercontent.com/huggingface/skills/main/skills/hf-cli/SKILL.md"
+    )
     assert results[0].metadata["sourceUrl"] == (
         "https://github.com/huggingface/skills/tree/main/skills/hf-cli"
     )
@@ -713,6 +747,7 @@ def test_hf_skills_search_result_prefers_bucket_distribution_archive() -> None:
         },
     )
 
+    assert result is not None
     assert result.url == (
         "https://huggingface.co/buckets/huggingface/skills/resolve/"
         "distribution%2Flatest%2Fhuggingface-gradio.tar.gz"
@@ -720,8 +755,58 @@ def test_hf_skills_search_result_prefers_bucket_distribution_archive() -> None:
     assert result.metadata["sourceUrl"] == (
         "https://github.com/huggingface/skills/tree/main/skills/huggingface-gradio"
     )
+    assert result.type == AGENT_SKILLS_GZIP_MEDIA_TYPE
     assert result.metadata["agentSkillsType"] == "archive"
     assert result.metadata["digest"] == "sha256:test"
+
+
+def test_hf_skills_archive_query_string_and_unsafe_urn_encoding() -> None:
+    result = _search_result_from_hit(
+        {
+            "id": "space-hit",
+            "skill": "vision/my skill:v1",
+            "skill_name": "My Skill",
+            "path": "skills/vision/SKILL.md",
+            "_rankingScore": 0.8,
+        },
+        {
+            "vision/my skill:v1": {
+                "name": "vision/my skill:v1",
+                "type": "archive",
+                "url": "https://cdn.example/skill.tar.gz?download=1",
+            }
+        },
+    )
+
+    assert result is not None
+    assert result.identifier == "urn:air:huggingface.co:skills/vision/my%20skill%3Av1:skill"
+    assert result.type == AGENT_SKILLS_GZIP_MEDIA_TYPE
+    assert result.url == "https://cdn.example/skill.tar.gz?download=1"
+
+    unknown_ext = _search_result_from_hit(
+        {
+            "id": "unknown-ext",
+            "skill": "plain-skill",
+            "path": "skills/plain-skill/SKILL.md",
+            "_rankingScore": 0.7,
+        },
+        {
+            "plain-skill": {
+                "name": "plain-skill",
+                "type": "archive",
+                "url": "https://cdn.example/bundle.bin",
+                "digest": "sha256:rejected-archive",
+            }
+        },
+    )
+    assert unknown_ext is not None
+    assert unknown_ext.type == AGENT_SKILLS_MD_MEDIA_TYPE
+    assert unknown_ext.url == (
+        "https://raw.githubusercontent.com/huggingface/skills/main/skills/plain-skill/SKILL.md"
+    )
+    assert "digest" not in unknown_ext.metadata
+    assert "agentSkillsType" not in unknown_ext.metadata
+    assert "artifactUrl" not in unknown_ext.metadata
 
 
 def test_hf_skills_search_result_normalizes_legacy_bucket_uri_base_url() -> None:
@@ -741,7 +826,40 @@ def test_hf_skills_search_clamps_ranking_score_to_relevance_percentage() -> None
         }
     )
 
+    assert result is not None
     assert result.score == 100
+
+
+def test_hf_skills_skips_unstable_keys_unresolvable_paths_and_non_string_dist_types() -> None:
+    assert (
+        _search_result_from_hit({"id": "ephemeral-1", "title": "No key", "_rankingScore": 0.9})
+        is None
+    )
+    assert (
+        _search_result_from_hit({"id": "no-path", "skill": "orphan-skill", "_rankingScore": 0.9})
+        is None
+    )
+
+    fallback = _search_result_from_hit(
+        {
+            "id": "list-type",
+            "skill": "list-type-skill",
+            "path": "skills/list-type-skill/SKILL.md",
+            "_rankingScore": 0.8,
+        },
+        {
+            "list-type-skill": {
+                "name": "list-type-skill",
+                "type": ["archive"],
+                "url": "https://cdn.example/skill.tar.gz",
+                "digest": "sha256:bad",
+            }
+        },
+    )
+    assert fallback is not None
+    assert fallback.type == AGENT_SKILLS_MD_MEDIA_TYPE
+    assert "digest" not in fallback.metadata
+    assert "agentSkillsType" not in fallback.metadata
 
 
 def test_hf_semantic_space_searcher_sends_agents_filter_and_token() -> None:
@@ -819,7 +937,7 @@ def test_discover_search_combines_skills_and_spaces_for_skill_requests() -> None
 
     response = search_discover(
         SearchRequest(
-            query=SearchQuery(text="dataset upload", filter={"type": [AI_SKILL_MEDIA_TYPE]}),
+            query=SearchQuery(text="dataset upload", filter={"type": [AGENT_SKILLS_MD_MEDIA_TYPE]}),
             pageSize=3,
         ),
         base_url="https://discover.hf.space",
@@ -827,8 +945,8 @@ def test_discover_search_combines_skills_and_spaces_for_skill_requests() -> None
         search_spaces=search_spaces,
     )
 
-    assert search_skills.queries == [("dataset upload", 3)]
-    assert search_spaces.queries == [("dataset upload", 3, "skill", "https://discover.hf.space")]
+    assert search_skills.queries == [("dataset upload", 250)]
+    assert search_spaces.queries == [("dataset upload", 250, "skill", "https://discover.hf.space")]
     assert [result.displayName for result in response.results] == ["hf-cli", "Image Tool"]
 
 
@@ -846,28 +964,68 @@ def test_discover_search_routes_mcp_media_type_to_spaces_only() -> None:
     )
 
     assert search_skills.queries == []
-    assert search_spaces.queries == [("tool server", 3, "mcp", SPACES_URL_PREFIX)]
+    assert search_spaces.queries == [("tool server", 250, "mcp", SPACES_URL_PREFIX)]
     assert [result.displayName for result in response.results] == ["Image Tool"]
     assert [result.type for result in response.results] == [MCP_SERVER_MEDIA_TYPE]
 
 
-def test_discover_search_accepts_legacy_mcp_media_type_alias() -> None:
-    search_spaces = RecordingSearch()
+def test_discover_search_supports_all_agent_skills_media_types_and_query_context() -> None:
+    def search_skills(query: str, *, limit: int = 10) -> list[SearchResult]:
+        return [
+            SearchResult.model_validate(
+                {
+                    "@context": {"hf": "https://huggingface.co/ns#"},
+                    "identifier": "urn:air:github.com:huggingface/skills/vision/train:skill",
+                    "displayName": "Vision Train",
+                    "type": AGENT_SKILLS_ZIP_MEDIA_TYPE,
+                    "url": "https://huggingface.co/buckets/huggingface/skills/vision.zip",
+                    "hf:sdk": "gradio",
+                    "score": 93,
+                    "source": "https://github.com/huggingface/skills",
+                }
+            )
+        ]
 
-    response = search_discover(
-        SearchRequest(
-            query=SearchQuery(
-                text="tool server",
-                filter={"type": [LEGACY_MCP_SERVER_MEDIA_TYPE]},
-            ),
-            pageSize=3,
-        ),
-        search_skills=lambda query, *, limit=10: [],
-        search_spaces=search_spaces,
+    spaces_calls: list[str] = []
+
+    def tracking_spaces(query: str, **kwargs: object) -> list[SearchResult]:
+        spaces_calls.append(query)
+        return []
+
+    client = TestClient(create_app(search_skills=search_skills, search_spaces=tracking_spaces))
+    response = client.post(
+        "/search",
+        json={
+            "query": {
+                "@context": {"hub": "https://huggingface.co/ns#"},
+                "text": "train vision",
+                "filter": {
+                    "type": [AGENT_SKILLS_ZIP_MEDIA_TYPE],
+                    "hub:sdk": ["gradio"],
+                },
+            },
+            "pageSize": 5,
+        },
     )
 
-    assert search_spaces.queries == [("tool server", 3, "mcp", SPACES_URL_PREFIX)]
-    assert [result.type for result in response.results] == [MCP_SERVER_MEDIA_TYPE]
+    assert response.status_code == 200
+    assert spaces_calls == []
+    results = response.json()["results"]
+    assert [item["identifier"] for item in results] == [
+        "urn:air:github.com:huggingface/skills/vision/train:skill"
+    ]
+
+    bad_context = client.post(
+        "/search",
+        json={
+            "query": {
+                "@context": "https://untrusted.example/context.jsonld",
+                "text": "train vision",
+                "filter": {"type": [AGENT_SKILLS_ZIP_MEDIA_TYPE]},
+            }
+        },
+    )
+    assert bad_context.status_code == 400
 
 
 def test_discover_search_applies_scalar_publisher_and_metadata_filters() -> None:
@@ -896,7 +1054,7 @@ def test_discover_search_filters_by_capability_array_values() -> None:
     def search_spaces(query: str, **kwargs: object) -> list[SearchResult]:
         return [
             SearchResult(
-                identifier="urn:air:huggingface.co:mcp:space:alice:image-tool",
+                identifier="urn:air:huggingface.co:spaces/alice/image-tool:mcp",
                 displayName="Image Tool",
                 type=MCP_SERVER_MEDIA_TYPE,
                 url="https://example.com/server.json",
@@ -923,7 +1081,7 @@ def test_discover_search_returns_spaces_referral_when_requested() -> None:
         SearchRequest(
             query=SearchQuery(
                 text="image editing",
-                filter={"type": [AI_SKILL_MEDIA_TYPE]},
+                filter={"type": [AGENT_SKILLS_MD_MEDIA_TYPE]},
             ),
             federation="referrals",
             pageSize=5,
@@ -935,7 +1093,7 @@ def test_discover_search_returns_spaces_referral_when_requested() -> None:
 
     assert response.results == []
     assert [referral.identifier for referral in response.referrals] == [
-        "urn:air:huggingface.co:registry:spaces"
+        "urn:air:huggingface.co:spaces:registry"
     ]
     assert (
         response.referrals[0].url
@@ -971,15 +1129,31 @@ def test_search_response_omits_null_and_default_fields() -> None:
     assert response.json() == {"results": []}
 
 
-def test_primary_server_exposes_v5_ai_catalog_well_known_document() -> None:
+def test_primary_server_exposes_ard_and_ai_catalog_well_known_documents() -> None:
     client = TestClient(create_app())
+
+    ard_response = client.get("/.well-known/ard.json")
+    assert ard_response.status_code == 200
+    assert 'rel="ard"' in ard_response.headers["link"]
+    assert 'rel="ai-catalog"' in ard_response.headers["link"]
+    ard_body = ard_response.json()
+    assert "@context" not in ard_body
+    assert all(entry["@context"] == ARD_CONTEXT_URL for entry in ard_body["entries"])
+    assert [entry["identifier"] for entry in ard_body["entries"]] == [
+        "urn:air:huggingface.co:discover:registry",
+        "urn:air:huggingface.co:spaces:registry",
+    ]
+    assert all(2 <= len(entry["representativeQueries"]) <= 5 for entry in ard_body["entries"])
+    assert all(entry["capabilities"] for entry in ard_body["entries"])
 
     response = client.get("/.well-known/ai-catalog.json")
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/ai-catalog+json")
+    assert 'rel="ard"' in response.headers["link"]
+    assert 'rel="ai-catalog"' in response.headers["link"]
     body = response.json()
-    assert body["specVersion"] == "1.0"
+    assert body["specVersion"] == "0.9"
     assert body["host"]["identifier"] == "huggingface.co"
 
     entries = body["entries"]
@@ -987,15 +1161,16 @@ def test_primary_server_exposes_v5_ai_catalog_well_known_document() -> None:
     assert all("mediaType" not in entry for entry in entries)
     assert entries == [
         {
-            "identifier": "urn:air:huggingface.co:registry:discover",
+            "identifier": "urn:air:huggingface.co:discover:registry",
             "displayName": "Hugging Face Discover Registry",
             "type": "application/ai-registry+json",
             "url": "http://testserver",
             "description": "Search indexed Hugging Face Skills and running Hugging Face Spaces.",
             "tags": ["huggingface", "registry", "search"],
+            "capabilities": ["search", "skills", "spaces", "mcp"],
         },
         {
-            "identifier": "urn:air:huggingface.co:registry:spaces",
+            "identifier": "urn:air:huggingface.co:spaces:registry",
             "displayName": "Hugging Face Spaces Registry",
             "type": "application/ai-registry+json",
             "url": "http://testserver/registries/huggingface/spaces",
@@ -1004,6 +1179,7 @@ def test_primary_server_exposes_v5_ai_catalog_well_known_document() -> None:
                 "Hugging Face Spaces."
             ),
             "tags": ["huggingface", "spaces", "registry"],
+            "capabilities": ["search", "spaces", "mcp"],
         },
     ]
 
@@ -1156,7 +1332,7 @@ def test_openapi_search_request_examples_hint_at_media_types() -> None:
     search_operation = response.json()["paths"]["/search"]["post"]
     examples = search_operation["requestBody"]["content"]["application/json"]["examples"]
 
-    assert examples["skill"]["value"]["query"]["filter"]["type"] == ["application/ai-skill"]
+    assert examples["skill"]["value"]["query"]["filter"]["type"] == [AGENT_SKILLS_MD_MEDIA_TYPE]
     assert examples["huggingface-space"]["value"]["query"]["filter"]["type"] == [
         "application/vnd.huggingface.space+json"
     ]
