@@ -277,10 +277,12 @@ def _host_url(host: str) -> str:
     return f"https://{host.rstrip('/')}"
 
 
-def _subdomain_url(subdomain: str) -> str:
+def _subdomain_url(subdomain: str, *, sdk: str | None) -> str:
     host = subdomain.rstrip("/")
     if host.endswith(".hf.space"):
         return f"https://{host}"
+    if sdk == "static" and host and "." not in host:
+        return f"https://{host}.static.hf.space"
     return f"https://{host}.hf.space"
 
 
@@ -291,7 +293,7 @@ def _space_app_url(space: SpaceSearchResultLike) -> str:
     if space.host is not None:
         return _host_url(space.host)
     if space.subdomain is not None:
-        return _subdomain_url(space.subdomain)
+        return _subdomain_url(space.subdomain, sdk=space.sdk)
     return hf_space_app_url(space.id)
 
 
