@@ -406,6 +406,23 @@ def test_space_results_use_hub_subdomain_before_best_effort_slug() -> None:
     )
 
 
+def test_static_space_uses_static_host_for_bare_hub_subdomain() -> None:
+    space = Space(id="alice/map", sdk="static", subdomain="alice-map")
+    result = space_to_search_result(cast("SpaceSearchResultLike", space))
+    assert result.metadata["appUrl"] == "https://alice-map.static.hf.space"
+
+
+def test_static_space_keeps_explicit_host_and_qualified_subdomain() -> None:
+    space = Space(id="alice/map", sdk="static", subdomain="alice-map.static.hf.space/")
+    result = space_to_search_result(cast("SpaceSearchResultLike", space))
+    assert result.metadata["appUrl"] == "https://alice-map.static.hf.space"
+
+    space.subdomain = "alice-map"
+    space.host = "https://explicit.hf.space/"
+    result = space_to_search_result(cast("SpaceSearchResultLike", space))
+    assert result.metadata["appUrl"] == "https://explicit.hf.space"
+
+
 def test_hf_space_mcp_url_uses_gradio_mcp_endpoint() -> None:
     assert (
         hf_space_mcp_url("Alice/Cool.Space") == "https://alice-cool-space.hf.space/gradio_api/mcp/"
