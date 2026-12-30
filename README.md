@@ -27,6 +27,7 @@ Search our Resource catalog via:
 - **Signed Stateless Pagination & Deterministic Listing** (`src/discover/paging.py`, `src/discover/list_agents.py`): HMAC-signed `pageToken` pagination on `/search`, `/registries/huggingface/spaces/search`, MCP `search`, `/agents`, and `/registries/huggingface/spaces/agents`, with deterministic sorting (`score` desc, `identifier` asc), 250-entry search depth cap, bounded in-process TTL cache (bypassed for authenticated requests), Hub `Link rel="next"` cursor wrapping, and Appendix A `filter` + `orderBy` parsing.
 - **JSON-LD Term Resolution & Media-Type Equivalence** (`src/discover/filters.py`): IRI-expanded `query.@context` filtering, tolerant handling of unknown remote entry contexts, and equivalence between `application/agent-skills+md` and `text/markdown; profile="urn:air:agent-skills"`.
 - **Lenient Item-by-Item Validation & Structural Trust Checks** (`src/discover/navigation.py`, `src/discover/validate.py`): partial acceptance of manifests/search responses with skipped-item diagnostics, AI Catalog `displayName` synthesis, §4.5.1 structural publisher-authority binding warnings, and `hf-discover validate <file|url|domain>`.
+- **ARD 1.0 remote identifiers** (`src/discover/models.py`): `search` and `navigate` accept absolute URI identifiers, including `urn:uuid:`. Only `urn:air:` identifiers supply a publisher for filtering and trust checks.
 - **CLI Surface** (`src/discover/cli.py`): `search` (remote & `--local`, with `--limit`, `--page-size`, `--page-token`), `list` (`GET /agents` & `--local`), `navigate` (per-registry pagination with loop detection and `--max-pages-per-registry`), `validate`, `mcp-server-json`, `serve`, and `challenge` commands with repeatable `--filter`, `--type`, `--context`, and `--space-tag`.
 - **Challenge Torture-Test Server** (`src/discover/challenge.py`): deterministic ARD v0.91 conformance-passing root manifest, `/search`, and `/agents`, plus torture fixtures for context aliasing, trust binding, inline AI Catalogs, broken items, non-`/search` referrals, cycles, deep chains, paginated registries (`/registries/paged`, bad-token, infinite-loop, oversized-page, empty-page-with-token), HTML discovery, and Appendix B error responses.
 
@@ -47,6 +48,7 @@ hf discover search "image" --local --limit 150 --page-size 50 --json
 hf discover search "train a biomedical model" --kind skill --json
 hf discover search "transcribe some audio" --kind mcp --json
 hf discover search --registry-url https://registry.example "generate image" --kind skill --json
+hf discover search "Singapore marriages" --registry-url https://huggingface-banyan-search.hf.space --limit 3 --json
 ```
 
 `--page-size` controls the per-request page size (default 10, max 100) while `--limit/-n` controls the total results collected across `pageToken`s. Passing `--page-token` fetches a single page and prints the next token when present. With `--json`, single-page fetches print the raw server response verbatim; multi-page fetches print a merged `SearchResponse` JSON object.
