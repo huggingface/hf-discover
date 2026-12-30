@@ -414,6 +414,63 @@ def test_navigate_caps_per_registry_page_size_to_max_per_source() -> None:
         server.shutdown()
 
 
+def test_cli_search_merges_banyan_markdown_and_legacy_air_results() -> None:
+    uuid_id = "urn:uuid:b8b5ecd1-3e24-593e-80f2-f0cb4249657e"
+    air_id = "urn:air:example.com:forecast:skill"
+    markdown = "---\ntype: Statistical Table\n---\n# Rainfall by region\n"
+
+    class PagedRegistryHandler(NavigationHandler):
+        @override
+        def do_POST(self) -> None:
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path != "/search" or request.get("pageSize") != 1:
+                self.send_error(400)
+            elif request.get("pageToken") is None:
+                self._json(
+                    {
+                        "results": [
+                            {
+                                "@context": {"okf": "https://example.com/okf#"},
+                                "identifier": uuid_id,
+                                "displayName": "Rainfall",
+                                "type": "text/markdown",
+                                "data": markdown,
+                                "okf:catalog": "open-data",
+                                "score": 91,
+                                "source": self._url("/"),
+                            }
+                        ],
+                        "pageToken": "next",
+                    }
+                )
+            elif request["pageToken"] == "next":
+                self._json({"results": [{"identifier": air_id}]})
+            else:
+                self.send_error(400)
+
+    # A single-page --json fetch echoes the raw body, bypassing the parsed result merge.
+    server, base_url = serve_fixture(PagedRegistryHandler)
+    args = ["search", "weather", "--registry-url", base_url, "--page-size", "1", "--limit", "2"]
+    runner = CliRunner()
+    try:
+        merged = runner.invoke(cli.app, [*args, "--json"])
+        table = runner.invoke(cli.app, args, terminal_width=200)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert merged.exit_code == 0, merged.output
+    results = json.loads(merged.stdout)["results"]
+    assert [result["identifier"] for result in results] == [uuid_id, air_id]
+    assert results[0]["data"] == markdown
+    assert results[0]["okf:catalog"] == "open-data"
+
+    assert table.exit_code == 0, table.output
+    assert "Rainfall" in table.stdout
+    assert "forecast" in table.stdout
+    assert "Diagnostics / Warnings" not in table.stdout
+
+
 def test_cli_navigate_shows_discovered_registry_url() -> None:
     server, base_url = serve_fixture(NavigationHandler)
     try:
