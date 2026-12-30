@@ -17,6 +17,7 @@ from discover.models import (
     RemoteSearchResult,
     SearchQuery,
     SearchResult,
+    check_publisher_authority_binding,
     urn_air_name,
 )
 
@@ -50,6 +51,7 @@ def test_catalog_entry_accepts_unified_urn_air_grammar(
 @pytest.mark.parametrize(
     "identifier",
     [
+        "urn:uuid:01d6cb88-4ef2-5a74-b787-378630f99b97",
         "urn:ai:example.com:image-editor:skill",
         "urn:test:example.com:image-editor",
         "urn:air:example:image-editor",
@@ -240,6 +242,44 @@ def test_jsonld_filters_reject_unsupported_remote_context_uri() -> None:
                 }
             ),
         )
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    [
+        "urn:uuid:01D6CB88-4EF2-5A74-B787-378630F99B97",
+        "https://Registry.Example:443/data/%2Fsample#table",
+        "did:web:registry.example:tables:rainfall",
+    ],
+)
+def test_remote_uri_retains_identity_without_inferring_publisher(identifier: str) -> None:
+    hit = RemoteSearchResult(
+        identifier=identifier,
+        trustManifest={"identity": "did:web:registry.example"},
+    )
+    assert hit.identifier == identifier
+    assert check_publisher_authority_binding(hit.identifier, hit.trustManifest) is None
+    query = SearchQuery(text="rain", filter={"publisher": ["registry.example"]})
+    assert apply_query_filters([hit], query) == []
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    [
+        "relative/path",
+        "//example.com/path",
+        "https:///missing-host",
+        "https://example.com/with space",
+        "https://example.com/invalid%2",
+        "urn:uuid:bad",
+        "urn:uuid:01d6cb884ef25a74b787378630f99b97",
+        "urn:air:example.com:too:many:parts",
+        "urn:air:example.com:",
+    ],
+)
+def test_remote_identifiers_reject_malformed_uris(identifier: str) -> None:
+    with pytest.raises(ValidationError):
+        RemoteSearchResult(identifier=identifier)
 
 
 def test_remote_search_result_accepts_partial_entry_with_only_identifier() -> None:

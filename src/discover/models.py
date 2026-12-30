@@ -4,8 +4,9 @@ import re
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 from urllib.parse import unquote, urlparse
+from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, AnyUrl, BaseModel, ConfigDict, Field, model_validator
 
 FederationMode = Literal["auto", "referrals", "none"]
 JsonLdContext = str | dict[str, Any] | list[str | dict[str, Any]]
@@ -43,6 +44,31 @@ def _validate_urn_air_schema_identifier(value: str) -> str:
     raise ValueError(
         "identifier must match ARD schema URN format urn:air:<publisher>:<name>[:<kind>]"
     )
+
+
+def _validate_remote_identifier(value: str) -> str:
+    """ARD 1.0 §4.2 allows absolute URIs, not just publisher-anchored AIR URNs."""
+    if value.lower().startswith("urn:air:"):
+        return _validate_urn_air_schema_identifier(value)
+    # URL parsers may silently escape invalid characters or strip whitespace.
+    if re.search(r"[^A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]|%(?![0-9A-Fa-f]{2})", value):
+        raise ValueError("identifier must be an absolute URI")
+
+    # Validate without returning a normalized URL: identifiers are opaque deduplication keys.
+    uri = AnyUrl(value)
+    if uri.scheme == "urn":
+        _validate_remote_urn(value)
+    elif uri.scheme in {"http", "https"}:
+        _validate_http_url_string(value)
+    return value
+
+
+def _validate_remote_urn(value: str) -> None:
+    namespace, _, name = value[4:].partition(":")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,30}[A-Za-z0-9]", namespace) or not name:
+        raise ValueError("expected urn:<namespace>:<name>")
+    if namespace.lower() == "uuid" and str(UUID(name)) != name.lower():
+        raise ValueError("expected urn:uuid:<hyphenated UUID>")
 
 
 def _validate_non_empty_string(value: str) -> str:
@@ -386,9 +412,9 @@ class CatalogSearchResult(BaseModel):
 
 
 class RemoteSearchResult(CatalogSearchResult):
-    """Partial ARD v0.91 §5.3.2 search result accepted from remote registries."""
+    """Remote results may use ARD 1.0 identifiers or partial v0.91 entries."""
 
-    identifier: UrnAirSchemaIdentifier
+    identifier: Annotated[str, AfterValidator(_validate_remote_identifier)]
 
 
 class RemoteSearchResponse(BaseModel):
