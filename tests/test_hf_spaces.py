@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
+from functools import partial
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 from typing import TYPE_CHECKING, cast
@@ -895,6 +896,32 @@ def test_hf_semantic_space_searcher_sends_agents_filter_and_token() -> None:
         "agents": ["true"],
     }
     assert SearchRequestRecorder.authorization == f"Bearer {configured}"
+
+
+def test_search_reports_the_hub_query_limit_for_spaces() -> None:
+    with HTTPServer(("127.0.0.1", 0), SearchHandler) as httpd:
+        thread = Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            searcher = HfSemanticSpaceSearcher(endpoint=f"http://127.0.0.1:{httpd.server_port}")
+            client = TestClient(
+                create_app(
+                    search_skills=lambda query, *, limit=10: [],
+                    search_spaces=partial(search_hf_spaces, searcher=searcher),
+                )
+            )
+            valid = client.post("/search", json={"query": {"text": "a" * 250}})
+            SearchRequestRecorder.path = None
+            invalid = client.post("/search", json={"query": {"text": "a" * 251}})
+        finally:
+            httpd.shutdown()
+            thread.join(timeout=5)
+
+    assert valid.status_code == 200
+    assert invalid.status_code == 400
+    assert invalid.json()["errorCode"] == "INVALID_ARGUMENT"
+    assert "250" in invalid.json()["message"]
+    assert SearchRequestRecorder.path is None
 
 
 def test_discover_search_rejects_unsupported_media_type() -> None:

@@ -7,11 +7,14 @@ from typing import TYPE_CHECKING, cast
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
+from discover.errors import ArdHttpError
+
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
 HF_ENDPOINT = "https://huggingface.co"
 SEMANTIC_SEARCH_PATH = "/api/spaces/semantic-search"
+MAX_SEMANTIC_QUERY_LENGTH = 250
 SPACES_LIST_PATH = "/api/spaces"
 USER_AGENT = "discover/0.1"
 _SPACES_LIST_EXPAND_FIELDS: tuple[str, ...] = (
@@ -87,6 +90,14 @@ class SpaceSearchResult:
         self.updated_at = _optional_string(data.get("lastModified"))
 
 
+def _validate_semantic_query(query: str) -> None:
+    if len(query) > MAX_SEMANTIC_QUERY_LENGTH:
+        raise ArdHttpError(
+            400,
+            f"Spaces search accepts at most {MAX_SEMANTIC_QUERY_LENGTH} characters per query.",
+        )
+
+
 class HfSemanticSpaceSearcher:
     def __init__(self, *, endpoint: str = HF_ENDPOINT) -> None:
         self.endpoint = endpoint.rstrip("/")
@@ -101,6 +112,7 @@ class HfSemanticSpaceSearcher:
         token: bool | str | None = None,
         agents: bool = True,
     ) -> list[SpaceSearchResult]:
+        _validate_semantic_query(query)
         params: dict[str, object] = {"q": query}
         if filter is not None:
             params["filter"] = filter
